@@ -40,10 +40,12 @@ import com.velox.recordmodels.ProjectModel;
 import com.velox.recordmodels.SBA_AssayAnalyteModel;
 import com.velox.recordmodels.SBA_AssayRunControlResultModel;
 import com.velox.recordmodels.SBA_AssayRunResultModel;
+import com.velox.recordmodels.SBA_AssayRunSampleResultModel;
 import com.velox.recordmodels.SBA_MasterAssayModel;
 import com.velox.recordmodels.SBA_MasterAssayQCModel;
 import com.velox.recordmodels.SBA_MasterAssayRunModel;
 import com.velox.recordmodels.SBA_MasterAssayStandardModel;
+import com.velox.recordmodels.SampleModel;
 import com.velox.recordmodels.StudyModel;
 import com.velox.sapio.commons.exemplar.definition.datatype.DataTypeHelper;
 import com.velox.sapio.commons.exemplar.plugin.veloxplugin.DefaultFormToolbarPlugin;
@@ -119,6 +121,14 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     /** Runs that count, same rule as B2S1-222: Analysis runs that were not rejected. */
     private static final String ASSAY_RUN_TYPE_ANALYSIS = "Analysis";
     private static final String RUN_RESULT_REJECT = "Reject";
+    /** Caption text used to find each generated table in the template. */
+    private static final String TABLE_3_CAPTION = "Table 3:";
+    private static final String TABLE_5_CAPTION = "Table 5:";
+    private static final String TABLE_6_CAPTION = "Table 6:";
+    private static final String TABLE_7_CAPTION = "Table 7:";
+    /** SBA_AssayDetectionQuality values for out-of-range results (B2S1-266). */
+    private static final String DETECTION_QUALITY_BQL = "BQL";
+    private static final String DETECTION_QUALITY_AQL = "AQL";
 
     private static final String TABLE_STYLE = "border-collapse: collapse; table-layout: fixed; word-break: break-word;"
             + " overflow-wrap: anywhere; text-align: center;";
@@ -211,8 +221,15 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         String testFacility = study.getC_TestFacility();
         rptValues.put(RPT_GLP_FROM_TEST_FACILITY,
                 glp && StringUtils.isNotBlank(testFacility) ? " from " + escapeHtml(testFacility.trim()) : "");
-        // Tables 3 and 5 are rebuilt first so the macros in their new headings are filled by fillTemplate.
-        fillControlTables(template, assay, analyte);
+        // Tables 3, 5, 6 and 7 share one set of run loads. They go in before fillTemplate so the macros
+        // in the new Table 3 and 5 headings are filled with the rest.
+        RunData runData = loadRunData(assay);
+        String analyteName = analyte == null ? null : analyte.getSBA_AnalyteName();
+        Map<String, String> tablesToReplace = new LinkedHashMap<>();
+        Map<String, String> rowsToAdd = new LinkedHashMap<>();
+        buildControlTables(assay, runData, analyteName, tablesToReplace);
+        buildSampleTableRows(runData, analyteName, rowsToAdd);
+        applyTables(template, tablesToReplace, rowsToAdd);
         fillTemplate(template, study, project, directory, address, contact, assay, analyte, rptValues);
 
         for (RbEntry entry : template.getEntryList()) {
@@ -478,37 +495,52 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     private record AcceptedPlate(String plateId, Map<Long, List<SBA_AssayRunControlResultModel>> controlsByLevel) {
     }
 
+    /** The Master Assay's runs and their children, loaded once for Tables 3, 5, 6 and 7. */
+    private record RunData(List<SBA_MasterAssayRunModel> runs, List<SBA_MasterAssayRunModel> countedRuns) {
+    }
+
     /**
-     * B2S1-265: rebuilds the Table 3 (Standards) and Table 5 (QC) grids with one column per level and
-     * one row per accepted plate, followed by the B2S1-222 statistics.
-     * Database calls: runs and plate results (1 path), control results of the counted runs (1),
-     * inter-assay level results (1), and the Standard and QC parents of the control results (2).
-     * Missing records leave blank cells. Nothing here stops the report.
+     * Loads everything Tables 3, 5, 6 and 7 read from the runs, one bulk call per data type:
+     * runs, B2S1-222 inter-assay results, plate results and sample results (all runs), and control results
+     * (counted runs only). Standard, QC and Sample parents are loaded where their filtered lists are built.
      */
-    private void fillControlTables(RbTemplate template, SBA_MasterAssayModel assay, SBA_AssayAnalyteModel analyte)
-            throws Throwable {
-        relationshipMan.loadPath(List.of(assay), RelationshipPath.child(SBA_MasterAssayRunModel.class)
-                .child(SBA_AssayRunResultModel.class));
+    private RunData loadRunData(SBA_MasterAssayModel assay) throws Throwable {
+        relationshipMan.loadChildren(assay, SBA_MasterAssayRunModel.class);
         relationshipMan.loadChildren(assay, C_InterAssayLevelResultModel.class);
-        List<SBA_MasterAssayRunModel> runs = new ArrayList<>();
-        for (SBA_MasterAssayRunModel run : assay.get(Children.ofType(SBA_MasterAssayRunModel.class))) {
+        List<SBA_MasterAssayRunModel> runs = new ArrayList<>(assay.get(Children.ofType(SBA_MasterAssayRunModel.class)));
+        // Runs that count, same rule as B2S1-222: Analysis runs that were not rejected
+        List<SBA_MasterAssayRunModel> countedRuns = new ArrayList<>();
+        for (SBA_MasterAssayRunModel run : runs) {
             if (ASSAY_RUN_TYPE_ANALYSIS.equals(run.getSBA_AssayRunType())
                     && !RUN_RESULT_REJECT.equals(run.getSBA_RunResult())) {
-                runs.add(run);
+                countedRuns.add(run);
             }
         }
         if (!runs.isEmpty()) {
-            relationshipMan.loadChildren(runs, SBA_AssayRunControlResultModel.class);
+            relationshipMan.loadChildren(runs, SBA_AssayRunResultModel.class);
+            relationshipMan.loadChildren(runs, SBA_AssayRunSampleResultModel.class);
         }
+        if (!countedRuns.isEmpty()) {
+            relationshipMan.loadChildren(countedRuns, SBA_AssayRunControlResultModel.class);
+        }
+        return new RunData(runs, countedRuns);
+    }
 
+    /**
+     * B2S1-265: builds the Table 3 (Standards) and Table 5 (QC) grids with one column per level and
+     * one row per accepted plate on a counted run, followed by the B2S1-222 statistics.
+     * Loads the Standard and QC parents of the control results used (2 calls).
+     * Missing records leave blank cells. Nothing here stops the report.
+     */
+    private void buildControlTables(SBA_MasterAssayModel assay, RunData runData, String analyteName,
+            Map<String, String> tablesToReplace) throws Throwable {
         // Accepted plates (SBA_AcceptOrReject = Accept) and the control results for this analyte with the same Plate ID on the same run.
-        String analyteName = analyte == null ? null : analyte.getSBA_AnalyteName();
         Map<String, List<SBA_AssayRunControlResultModel>> controlsByPlate = new LinkedHashMap<>();
         List<SBA_AssayRunControlResultModel> controls = new ArrayList<>();
-        for (SBA_MasterAssayRunModel run : runs) {
+        for (SBA_MasterAssayRunModel run : runData.countedRuns()) {
             Map<String, List<SBA_AssayRunControlResultModel>> runControlsByPlate = new HashMap<>();
             for (SBA_AssayRunControlResultModel control : run.get(Children.ofType(SBA_AssayRunControlResultModel.class))) {
-                if (StringUtils.isNotBlank(analyteName) && !analyteName.equals(control.getSBA_AnalyteName())) {
+                if (!isReportAnalyte(analyteName, control.getSBA_AnalyteName())) {
                     continue;
                 }
                 runControlsByPlate.computeIfAbsent(StringUtils.defaultString(control.getSBA_PlateId()),
@@ -564,8 +596,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         // Statistics from B2S1-222, keyed by control type and level name.
         Map<String, C_InterAssayLevelResultModel> statsByLevel = new HashMap<>();
         for (C_InterAssayLevelResultModel stats : assay.get(Children.ofType(C_InterAssayLevelResultModel.class))) {
-            if (StringUtils.isNotBlank(analyteName) && stats.getC_AnalyteName() != null
-                    && !analyteName.equals(stats.getC_AnalyteName())) {
+            if (stats.getC_AnalyteName() != null && !isReportAnalyte(analyteName, stats.getC_AnalyteName())) {
                 continue;
             }
             statsByLevel.putIfAbsent(stats.getC_ControlType() + "|" + stats.getC_Level(), stats);
@@ -577,16 +608,13 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         qcs.sort(Comparator.<Level, Double>comparing(Level::nominal, Comparator.nullsLast(Comparator.reverseOrder()))
                 .thenComparing(Level::name));
 
-        String table3 = buildStandardsTable(standards, plates, statsByLevel);
-        String table5 = buildQcTable(qcs, plates, statsByLevel);
-        for (RbEntry entry : template.getEntryList()) {
-            if (!(entry instanceof RbStaticTextEntry text) || !text.hasStaticHtml()) {
-                continue;
-            }
-            String html = replaceTableAfter(text.getStaticHtml(), "Table 3:", table3);
-            html = replaceTableAfter(html, "Table 5:", table5);
-            text.setStaticHtml(html);
-        }
+        tablesToReplace.put(TABLE_3_CAPTION, buildStandardsTable(standards, plates, statsByLevel));
+        tablesToReplace.put(TABLE_5_CAPTION, buildQcTable(qcs, plates, statsByLevel));
+    }
+
+    /** True when the result is for the report's analyte. With no analyte name every result counts. */
+    private static boolean isReportAnalyte(String analyteName, String resultAnalyteName) {
+        return StringUtils.isBlank(analyteName) || analyteName.equals(resultAnalyteName);
     }
 
     /** Table 3: one row per accepted plate. A deactivated standard is marked "*". */
@@ -706,15 +734,186 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         html.append("</tr>\n");
     }
 
-    /** Swaps the first table after the caption text for the new table. Without that caption the HTML is unchanged. */
-    private static String replaceTableAfter(String html, String caption, String table) {
+    /** One sample result, the run it is on, and whether that run was rejected (Run Result = Reject). */
+    private record SampleRunResult(SBA_AssayRunSampleResultModel result, SBA_MasterAssayRunModel run, boolean rejected) {
+    }
+
+    /** One Sample and its results for the report's analyte under this Master Assay. */
+    private record SampleResults(SampleModel sample, List<SampleRunResult> results) {
+    }
+
+    /**
+     * B2S1-266: builds the Table 6 (Sample Analysis Results) and Table 7 (Sample Repeat Analysis) data record rows
+     * from the runs' sample results. Loads the Sample parents of the results used (1 call).
+     * Study Day, Dose Route, Notes and the pre-dose label are left blank or as the number (no field or rule yet).
+     */
+    private void buildSampleTableRows(RunData runData, String analyteName, Map<String, String> rowsToAdd)
+            throws Throwable {
+        List<SampleRunResult> runResults = new ArrayList<>();
+        List<SBA_AssayRunSampleResultModel> results = new ArrayList<>();
+        for (SBA_MasterAssayRunModel run : runData.runs()) {
+            boolean rejected = RUN_RESULT_REJECT.equals(run.getSBA_RunResult());
+            for (SBA_AssayRunSampleResultModel result : run.get(Children.ofType(SBA_AssayRunSampleResultModel.class))) {
+                if (isReportAnalyte(analyteName, result.getSBA_AnalyteName())) {
+                    runResults.add(new SampleRunResult(result, run, rejected));
+                    results.add(result);
+                }
+            }
+        }
+        if (results.isEmpty()) {
+            return;
+        }
+        relationshipMan.loadParents(results, SampleModel.class);
+
+        Map<Long, SampleResults> resultsBySample = new LinkedHashMap<>();
+        for (SampleRunResult entry : runResults) {
+            SampleModel sample = entry.result().get(Parent.ofType(SampleModel.class));
+            if (sample == null) {
+                continue;
+            }
+            resultsBySample.computeIfAbsent(sample.getRecordId(),
+                            ignored -> new SampleResults(sample, new ArrayList<>()))
+                    .results().add(entry);
+        }
+        List<SampleResults> samples = new ArrayList<>(resultsBySample.values());
+        samples.sort(Comparator
+                .comparing((SampleResults s) -> s.sample().getPatientID(), Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(s -> s.sample().getTimePoint(), Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(s -> s.sample().getSampleId(), Comparator.nullsLast(Comparator.naturalOrder())));
+
+        StringBuilder table6 = new StringBuilder();
+        StringBuilder table7 = new StringBuilder();
+        for (SampleResults sampleResults : samples) {
+            SampleModel sample = sampleResults.sample();
+            SBA_AssayRunSampleResultModel reportable = null;
+            for (SampleRunResult entry : sampleResults.results()) {
+                if (Boolean.TRUE.equals(entry.result().getC_IsReportable())) {
+                    reportable = entry.result();
+                    break;
+                }
+            }
+            String subjectId = escapeHtml(sample.getPatientID());
+            String timePoint = displayValue("", sample.getTimePoint());
+
+            // Table 6: Subject ID, Sample ID, Plate ID, Study Day, Time Point (hr), Concentration, Notes
+            appendBodyRow(table6, List.of(
+                    subjectId,
+                    escapeHtml(sample.getSampleId()),
+                    reportable == null ? "" : escapeHtml(reportable.getSBA_PlateId()),
+                    "",
+                    timePoint,
+                    reportableText(reportable),
+                    ""));
+
+            // Table 7: samples tested more than once, not counting results on rejected runs (same as B2S1-232).
+            List<SampleRunResult> tested = new ArrayList<>();
+            for (SampleRunResult entry : sampleResults.results()) {
+                if (!entry.rejected()) {
+                    tested.add(entry);
+                }
+            }
+            if (tested.size() < 2) {
+                continue;
+            }
+            tested.sort(Comparator.comparing(entry -> entry.result().getRecordId()));
+            SampleRunResult original = tested.get(0);
+            SampleRunResult reanalysis = tested.get(tested.size() - 1);
+            for (SampleRunResult entry : tested) {
+                if (entry != original && entry.result() == reportable) {
+                    reanalysis = entry;
+                }
+            }
+            // Subject, Dose Route, Study Day, Hour Nominal, Original Conc., Original Run ID, Reason for Reanalysis,
+            // Reanalysis Conc., Reanalysis Run ID, Reported Conc.
+            appendBodyRow(table7, List.of(
+                    subjectId,
+                    "",
+                    "",
+                    timePoint,
+                    resultText(original.result()),
+                    escapeHtml(original.run().getSBA_RunId()),
+                    escapeHtml(original.result().getC_ReanalysisReason()),
+                    resultText(reanalysis.result()),
+                    escapeHtml(reanalysis.run().getSBA_RunId()),
+                    reportableText(reportable)));
+        }
+
+        rowsToAdd.put(TABLE_6_CAPTION, table6.toString());
+        rowsToAdd.put(TABLE_7_CAPTION, table7.toString());
+    }
+
+    /** The reported value: BLQ / ALQ from Detection Status, otherwise C_ReportableResult. No reportable result is blank. */
+    private static String reportableText(SBA_AssayRunSampleResultModel reportable) {
+        if (reportable == null) {
+            return "";
+        }
+        String outOfRange = outOfRangeText(reportable);
+        return outOfRange != null ? outOfRange : escapeHtml(reportable.getC_ReportableResult());
+    }
+
+    /** A single result for Table 7: BLQ / ALQ from Detection Status, otherwise its Mean Concentration. */
+    private static String resultText(SBA_AssayRunSampleResultModel result) {
+        String outOfRange = outOfRangeText(result);
+        return outOfRange != null ? outOfRange : displayValue("", result.getSBA_MeanConcentration());
+    }
+
+    /** Detection Status BQL / AQL shown with B2S's terms BLQ / ALQ (D-97). Null when in range. */
+    private static String outOfRangeText(SBA_AssayRunSampleResultModel result) {
+        String detection = result.getSBA_AssayDetectionQuality();
+        if (DETECTION_QUALITY_BQL.equals(detection)) {
+            return "BLQ";
+        }
+        if (DETECTION_QUALITY_AQL.equals(detection)) {
+            return "ALQ";
+        }
+        return null;
+    }
+
+    private static void appendBodyRow(StringBuilder html, List<String> cells) {
+        html.append("<tr>\n");
+        for (String cell : cells) {
+            html.append("<td style=\"").append(BODY_CELL).append("\">").append(cell).append("</td>\n");
+        }
+        html.append("</tr>\n");
+    }
+
+    /**
+     * One pass over the template: swaps whole tables (Tables 3 and 5) and adds data record rows to the end of
+     * existing tables (Tables 6 and 7). Both are found by the first table after their caption text.
+     */
+    private static void applyTables(RbTemplate template, Map<String, String> tablesToReplace,
+            Map<String, String> rowsToAdd) {
+        for (RbEntry entry : template.getEntryList()) {
+            if (!(entry instanceof RbStaticTextEntry text) || !text.hasStaticHtml()) {
+                continue;
+            }
+            String html = text.getStaticHtml();
+            for (Map.Entry<String, String> table : tablesToReplace.entrySet()) {
+                int[] bounds = findTableAfter(html, table.getKey());
+                if (bounds != null) {
+                    html = html.substring(0, bounds[0]) + table.getValue() + html.substring(bounds[1]);
+                }
+            }
+            for (Map.Entry<String, String> rows : rowsToAdd.entrySet()) {
+                int[] bounds = findTableAfter(html, rows.getKey());
+                if (bounds == null || rows.getValue().isEmpty()) {
+                    continue;
+                }
+                int tableEnd = bounds[1] - "</table>".length();
+                int tbodyEnd = html.lastIndexOf("</tbody>", tableEnd);
+                int insertAt = tbodyEnd > bounds[0] ? tbodyEnd : tableEnd;
+                html = html.substring(0, insertAt) + rows.getValue() + html.substring(insertAt);
+            }
+            text.setStaticHtml(html);
+        }
+    }
+
+    /** Start of the first {@code <table} after the caption text, and the index just past its {@code </table>}. Null if not found. */
+    private static int[] findTableAfter(String html, String caption) {
         int captionAt = html.indexOf(caption);
         int start = captionAt < 0 ? -1 : html.indexOf("<table", captionAt);
         int end = start < 0 ? -1 : html.indexOf("</table>", start);
-        if (end < 0) {
-            return html;
-        }
-        return html.substring(0, start) + table + html.substring(end + "</table>".length());
+        return end < 0 ? null : new int[] {start, end + "</table>".length()};
     }
 
     /** The loaded child list is already in memory. The first entry is used when more than one is present. */
