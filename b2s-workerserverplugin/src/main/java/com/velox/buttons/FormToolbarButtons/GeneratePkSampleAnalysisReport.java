@@ -745,7 +745,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     /**
      * B2S1-266: builds the Table 6 (Sample Analysis Results) and Table 7 (Sample Repeat Analysis) data record rows
      * from the runs' sample results. Loads the Sample parents of the results used (1 call).
-     * Study Day, Dose Route, Notes and the pre-dose label are left blank or as the number (no field or rule yet).
+     * Notes are left blank and Time Point shows the number (no pre-dose rule yet).
      */
     private void buildSampleTableRows(RunData runData, String analyteName, Map<String, String> rowsToAdd)
             throws Throwable {
@@ -793,6 +793,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
                 }
             }
             String subjectId = escapeHtml(sample.getPatientID());
+            String studyDay = displayValue("", sample.getC_StudyDay());
             String timePoint = displayValue("", sample.getTimePoint());
 
             // Table 6: Subject ID, Sample ID, Plate ID, Study Day, Time Point (hr), Concentration, Notes
@@ -800,7 +801,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
                     subjectId,
                     escapeHtml(sample.getSampleId()),
                     reportable == null ? "" : escapeHtml(reportable.getSBA_PlateId()),
-                    "",
+                    studyDay,
                     timePoint,
                     reportableText(reportable),
                     ""));
@@ -827,8 +828,8 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
             // Reanalysis Conc., Reanalysis Run ID, Reported Conc.
             appendBodyRow(table7, List.of(
                     subjectId,
-                    "",
-                    "",
+                    escapeHtml(sample.getC_DoseRoute()),
+                    studyDay,
                     timePoint,
                     resultText(original.result()),
                     escapeHtml(original.run().getSBA_RunId()),
