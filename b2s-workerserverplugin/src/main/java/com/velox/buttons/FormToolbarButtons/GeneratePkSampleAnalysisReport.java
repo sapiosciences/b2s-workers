@@ -76,6 +76,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -126,6 +127,14 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     private static final String TABLE_5_CAPTION = "Table 5:";
     private static final String TABLE_6_CAPTION = "Table 6:";
     private static final String TABLE_7_CAPTION = "Table 7:";
+    /** Pick list of Dose Route definitions for the Table 7 footnote, entries like "SC: Subcutaneous" (B2S1-266). */
+    private static final String DOSE_ROUTE_DEFINITIONS_PICKLIST = "Report \u2013 Dose Route Definitions";
+    /** Text before the Reasons For Reassay list in the Table 7 footnote. The term definitions sit before it. */
+    private static final String REASONS_FOR_REASSAY = "Reasons For Reassay";
+    private static final String BLQ = "BLQ";
+    private static final String ALQ = "ALQ";
+    private static final String LLOQ = "LLOQ";
+    private static final String ULOQ = "ULOQ";
     /** SBA_AssayDetectionQuality values for out-of-range results (B2S1-266). */
     private static final String DETECTION_QUALITY_BQL = "BQL";
     private static final String DETECTION_QUALITY_AQL = "AQL";
@@ -227,9 +236,10 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         String analyteName = analyte == null ? null : analyte.getSBA_AnalyteName();
         Map<String, String> tablesToReplace = new LinkedHashMap<>();
         Map<String, String> rowsToAdd = new LinkedHashMap<>();
+        Map<String, String> footnoteTerms = new LinkedHashMap<>();
         buildControlTables(assay, runData, analyteName, tablesToReplace);
-        buildSampleTableRows(runData, analyteName, rowsToAdd);
-        applyTables(template, tablesToReplace, rowsToAdd);
+        buildSampleTableRows(runData, analyteName, rowsToAdd, footnoteTerms);
+        applyTables(template, tablesToReplace, rowsToAdd, footnoteTerms);
         fillTemplate(template, study, project, directory, address, contact, assay, analyte, rptValues);
 
         for (RbEntry entry : template.getEntryList()) {
@@ -747,8 +757,8 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
      * from the runs' sample results. Loads the Sample parents of the results used (1 call).
      * Notes are left blank and Time Point shows the number (no pre-dose rule yet).
      */
-    private void buildSampleTableRows(RunData runData, String analyteName, Map<String, String> rowsToAdd)
-            throws Throwable {
+    private void buildSampleTableRows(RunData runData, String analyteName, Map<String, String> rowsToAdd,
+            Map<String, String> footnoteTerms) throws Throwable {
         List<SampleRunResult> runResults = new ArrayList<>();
         List<SBA_AssayRunSampleResultModel> results = new ArrayList<>();
         for (SBA_MasterAssayRunModel run : runData.runs()) {
@@ -783,6 +793,10 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
 
         StringBuilder table6 = new StringBuilder();
         StringBuilder table7 = new StringBuilder();
+        // What Table 7 shows, for its footnote (B2S1-266, rules from Rob 2 Dec)
+        Set<String> table7Values = new HashSet<>();
+        Set<String> table7Reasons = new HashSet<>();
+        Set<String> table7DoseRoutes = new HashSet<>();
         for (SampleResults sampleResults : samples) {
             SampleModel sample = sampleResults.sample();
             SBA_AssayRunSampleResultModel reportable = null;
@@ -824,23 +838,81 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
                     reanalysis = entry;
                 }
             }
+            String originalConc = resultText(original.result());
+            String reanalysisConc = resultText(reanalysis.result());
+            String reportedConc = reportableText(reportable);
+            String reason = StringUtils.defaultString(original.result().getC_ReanalysisReason());
+            String doseRoute = StringUtils.trimToEmpty(sample.getC_DoseRoute());
+            table7Values.addAll(List.of(originalConc, reanalysisConc, reportedConc));
+            table7Reasons.add(reason);
+            if (!doseRoute.isEmpty()) {
+                table7DoseRoutes.add(doseRoute);
+            }
             // Subject, Dose Route, Study Day, Hour Nominal, Original Conc., Original Run ID, Reason for Reanalysis,
             // Reanalysis Conc., Reanalysis Run ID, Reported Conc.
             appendBodyRow(table7, List.of(
                     subjectId,
-                    escapeHtml(sample.getC_DoseRoute()),
+                    escapeHtml(doseRoute),
                     studyDay,
                     timePoint,
-                    resultText(original.result()),
+                    originalConc,
                     escapeHtml(original.run().getSBA_RunId()),
-                    escapeHtml(original.result().getC_ReanalysisReason()),
-                    resultText(reanalysis.result()),
+                    escapeHtml(reason),
+                    reanalysisConc,
                     escapeHtml(reanalysis.run().getSBA_RunId()),
-                    reportableText(reportable)));
+                    reportedConc));
         }
 
         rowsToAdd.put(TABLE_6_CAPTION, table6.toString());
         rowsToAdd.put(TABLE_7_CAPTION, table7.toString());
+        footnoteTerms.put(TABLE_7_CAPTION, table7FootnoteTerms(table7Values, table7Reasons, table7DoseRoutes));
+    }
+
+    /**
+     * The Table 7 term definitions, in alphabetical order, for the terms the table shows (B2S1-266, Rob 2 Dec):
+     * BLQ / ALQ when a result shows them; LLOQ with BLQ or a reason that mentions LLOQ; ULOQ with ALQ or a reason
+     * that mentions ULOQ; one line per Dose Route in the table, from the Report \u2013 Dose Route Definitions pick list.
+     * The [[...]] placeholders are filled by fillTemplate. An empty string means no terms.
+     */
+    private String table7FootnoteTerms(Set<String> values, Set<String> reasons, Set<String> doseRoutes)
+            throws Throwable {
+        boolean hasBlq = values.contains(BLQ);
+        boolean hasAlq = values.contains(ALQ);
+        boolean reasonsMentionLloq = false;
+        boolean reasonsMentionUloq = false;
+        for (String reason : reasons) {
+            reasonsMentionLloq |= reason.contains(LLOQ);
+            reasonsMentionUloq |= reason.contains(ULOQ);
+        }
+        Map<String, String> definitions = new TreeMap<>();
+        if (hasAlq) {
+            definitions.put(ALQ, "ALQ: Above limit of quantitation");
+        }
+        if (hasBlq) {
+            definitions.put(BLQ, "BLQ: Below limit of quantitation");
+        }
+        if (hasBlq || reasonsMentionLloq) {
+            definitions.put(LLOQ, "LLOQ: Lower limit of quantitation ([[SBA_AssayAnalyte][SBA_LLOQ]] "
+                    + "[[SBA_MasterAssay][SBA_ConcentrationUnits]])");
+        }
+        if (hasAlq || reasonsMentionUloq) {
+            definitions.put(ULOQ, "ULOQ: Upper limit of quantitation ([[SBA_AssayAnalyte][SBA_ULOQ]] "
+                    + "[[SBA_MasterAssay][SBA_ConcentrationUnits]])");
+        }
+        if (!doseRoutes.isEmpty()) {
+            // Entries are "SC: Subcutaneous". A route with no entry, or a missing pick list, adds no line.
+            var config = dataMgmtServer.getPickListManager(user).getPickListConfig(DOSE_ROUTE_DEFINITIONS_PICKLIST);
+            List<String> entries = config == null ? null : config.getEntryList();
+            if (entries != null) {
+                for (String entry : entries) {
+                    String route = StringUtils.trimToEmpty(StringUtils.substringBefore(entry, ":"));
+                    if (doseRoutes.contains(route)) {
+                        definitions.put(route, escapeHtml(entry.trim()));
+                    }
+                }
+            }
+        }
+        return String.join("; ", definitions.values());
     }
 
     /** The reported value: BLQ / ALQ from Detection Status, otherwise C_ReportableResult. No reportable result is blank. */
@@ -862,10 +934,10 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     private static String outOfRangeText(SBA_AssayRunSampleResultModel result) {
         String detection = result.getSBA_AssayDetectionQuality();
         if (DETECTION_QUALITY_BQL.equals(detection)) {
-            return "BLQ";
+            return BLQ;
         }
         if (DETECTION_QUALITY_AQL.equals(detection)) {
-            return "ALQ";
+            return ALQ;
         }
         return null;
     }
@@ -883,7 +955,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
      * existing tables (Tables 6 and 7). Both are found by the first table after their caption text.
      */
     private static void applyTables(RbTemplate template, Map<String, String> tablesToReplace,
-            Map<String, String> rowsToAdd) {
+            Map<String, String> rowsToAdd, Map<String, String> footnoteTerms) {
         for (RbEntry entry : template.getEntryList()) {
             if (!(entry instanceof RbStaticTextEntry text) || !text.hasStaticHtml()) {
                 continue;
@@ -905,8 +977,40 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
                 int insertAt = tbodyEnd > bounds[0] ? tbodyEnd : tableEnd;
                 html = html.substring(0, insertAt) + rows.getValue() + html.substring(insertAt);
             }
+            for (Map.Entry<String, String> terms : footnoteTerms.entrySet()) {
+                html = replaceFootnoteTerms(html, terms.getKey(), terms.getValue());
+            }
             text.setStaticHtml(html);
         }
+    }
+
+    /**
+     * Replaces the term definitions in the footnote {@code <div>} straight after the table: everything before the
+     * {@code <br>} that comes before "Reasons For Reassay" (or the whole footnote when that text is missing).
+     * The Reasons For Reassay list is left as the template has it. Without the caption or footnote the HTML is unchanged.
+     */
+    private static String replaceFootnoteTerms(String html, String caption, String terms) {
+        int[] bounds = findTableAfter(html, caption);
+        int divStart = bounds == null ? -1 : html.indexOf("<div", bounds[1]);
+        int contentStart = divStart < 0 ? -1 : html.indexOf('>', divStart) + 1;
+        int divEnd = contentStart <= 0 ? -1 : html.indexOf("</div>", contentStart);
+        if (divEnd < 0) {
+            return html;
+        }
+        int reasonsAt = html.indexOf(REASONS_FOR_REASSAY, contentStart);
+        int termsEnd = divEnd;
+        if (reasonsAt >= 0 && reasonsAt < divEnd) {
+            int breakAt = html.lastIndexOf("<br>", reasonsAt);
+            if (breakAt < contentStart) {
+                return html;
+            }
+            termsEnd = breakAt;
+            // No terms: drop the line break too, so the reasons start the footnote
+            if (terms.isEmpty()) {
+                termsEnd = breakAt + "<br>".length();
+            }
+        }
+        return html.substring(0, contentStart) + terms + html.substring(termsEnd);
     }
 
     /** Start of the first {@code <table} after the caption text, and the index just past its {@code </table>}. Null if not found. */
