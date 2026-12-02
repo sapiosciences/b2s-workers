@@ -5948,7 +5948,7 @@ A compound that has been rejected classification does not necessarily mean it is
 	 * 
 	 * @return the value stored on the "C_StudyDay" field
 	 */
-	public Long getC_StudyDay() {
+	public Integer getC_StudyDay() {
 		return getField(C___STUDY_DAY);
 	}
 	
@@ -5963,7 +5963,7 @@ A compound that has been rejected classification does not necessarily mean it is
 	 * 
 	 * @param value The value to set on the "C_StudyDay" field
 	 */
-	public void setC_StudyDay(Long value) {
+	public void setC_StudyDay(Integer value) {
 		setField(C___STUDY_DAY, value);
 	}
 	
