@@ -9,7 +9,7 @@ package com.velox.recordmodels;
 import com.velox.sapio.commons.exemplar.recordmodel.annotation.ExemplarDataTypeModel;
 import com.velox.sapio.commons.exemplar.recordmodel.record.AbstractRecordModelWrapper;
 import com.velox.sapio.commons.exemplar.recordmodel.record.RecordModel;
-import com.velox.util.time.DateRange;
+
 /**
  * Automatically generated class for: Sample
  */
@@ -310,6 +310,15 @@ public class SampleModel extends AbstractRecordModelWrapper {
 	public static final String C___ANALYSIS_SAMPLE_TYPE = "C_AnalysisSampleType";
 
 	/**
+	 * <b>Data Field Name</b>: C_AvailableTube<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Available Tube<br/>
+	 * <br/>
+	 * <b>Description</b>: 1 when this vial is available to request (Lifecycle Active, not Reserved/Shipped, Quantity > 0), else 0. Set by rule; rolled up to Sponsor Lot Available Tubes (B2S1-128).
+	 */
+	public static final String C___AVAILABLE_TUBE = "C_AvailableTube";
+
+	/**
 	 * <b>Data Field Name</b>: C_BioanalysisUse<br/>
 	 * <br/>
 	 * <b>Display Name</b>: Bioanalysis Use<br/>
@@ -488,6 +497,15 @@ public class SampleModel extends AbstractRecordModelWrapper {
 	 * <b>Description</b>: No Description
 	 */
 	public static final String C___CRITICALITY = "C_Criticality";
+
+	/**
+	 * <b>Data Field Name</b>: C_DoseRoute<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Dose Route<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 */
+	public static final String C___DOSE_ROUTE = "C_DoseRoute";
 
 	/**
 	 * <b>Data Field Name</b>: C_FinalStorageBuffer<br/>
@@ -866,6 +884,15 @@ public class SampleModel extends AbstractRecordModelWrapper {
 	 * <b>Description</b>: No Description
 	 */
 	public static final String C___STABILITY_RETEST_INTERVAL = "C_StabilityRetestInterval";
+
+	/**
+	 * <b>Data Field Name</b>: C_StudyDay<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Study Day<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 */
+	public static final String C___STUDY_DAY = "C_StudyDay";
 
 	/**
 	 * <b>Data Field Name</b>: C_pH<br/>
@@ -4261,6 +4288,36 @@ A compound that has been rejected classification does not necessarily mean it is
 	}
 	
 	/**
+	 * Retrieves the value stored on the {@link #C___AVAILABLE_TUBE} field via {@link #getField(String)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_AvailableTube<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Available Tube<br/>
+	 * <br/>
+	 * <b>Description</b>: 1 when this vial is available to request (Lifecycle Active, not Reserved/Shipped, Quantity > 0), else 0. Set by rule; rolled up to Sponsor Lot Available Tubes (B2S1-128).
+	 * 
+	 * @return the value stored on the "C_AvailableTube" field
+	 */
+	public Integer getC_AvailableTube() {
+		return getField(C___AVAILABLE_TUBE);
+	}
+	
+	/**
+	 * Sets the value stored on the {@link #C___AVAILABLE_TUBE} field via {@link #setField(String, Object)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_AvailableTube<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Available Tube<br/>
+	 * <br/>
+	 * <b>Description</b>: 1 when this vial is available to request (Lifecycle Active, not Reserved/Shipped, Quantity > 0), else 0. Set by rule; rolled up to Sponsor Lot Available Tubes (B2S1-128).
+	 * 
+	 * @param value The value to set on the "C_AvailableTube" field
+	 */
+	public void setC_AvailableTube(Integer value) {
+		setField(C___AVAILABLE_TUBE, value);
+	}
+	
+	/**
 	 * Retrieves the value stored on the {@link #C___BIOANALYSIS_USE} field via {@link #getField(String)}<br/>
 	 * <br/>
 	 * <b>Data Field Name</b>: C_BioanalysisUse<br/>
@@ -4768,6 +4825,36 @@ A compound that has been rejected classification does not necessarily mean it is
 	 */
 	public void setC_Criticality(String value) {
 		setField(C___CRITICALITY, value);
+	}
+	
+	/**
+	 * Retrieves the value stored on the {@link #C___DOSE_ROUTE} field via {@link #getField(String)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_DoseRoute<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Dose Route<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @return the value stored on the "C_DoseRoute" field
+	 */
+	public String getC_DoseRoute() {
+		return getField(C___DOSE_ROUTE);
+	}
+	
+	/**
+	 * Sets the value stored on the {@link #C___DOSE_ROUTE} field via {@link #setField(String, Object)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_DoseRoute<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Dose Route<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @param value The value to set on the "C_DoseRoute" field
+	 */
+	public void setC_DoseRoute(String value) {
+		setField(C___DOSE_ROUTE, value);
 	}
 	
 	/**
@@ -5848,6 +5935,36 @@ A compound that has been rejected classification does not necessarily mean it is
 	 */
 	public void setC_StabilityRetestInterval(String value) {
 		setField(C___STABILITY_RETEST_INTERVAL, value);
+	}
+	
+	/**
+	 * Retrieves the value stored on the {@link #C___STUDY_DAY} field via {@link #getField(String)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_StudyDay<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Study Day<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @return the value stored on the "C_StudyDay" field
+	 */
+	public Long getC_StudyDay() {
+		return getField(C___STUDY_DAY);
+	}
+	
+	/**
+	 * Sets the value stored on the {@link #C___STUDY_DAY} field via {@link #setField(String, Object)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_StudyDay<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Study Day<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @param value The value to set on the "C_StudyDay" field
+	 */
+	public void setC_StudyDay(Long value) {
+		setField(C___STUDY_DAY, value);
 	}
 	
 	/**
