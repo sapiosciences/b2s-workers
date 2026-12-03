@@ -46,6 +46,7 @@ import com.velox.recordmodels.SBA_MasterAssayQCModel;
 import com.velox.recordmodels.SBA_MasterAssayRunModel;
 import com.velox.recordmodels.SBA_MasterAssayStandardModel;
 import com.velox.recordmodels.SampleModel;
+import com.velox.recordmodels.SampleReceiptModel;
 import com.velox.recordmodels.StudyModel;
 import com.velox.sapio.commons.exemplar.definition.datatype.DataTypeHelper;
 import com.velox.sapio.commons.exemplar.plugin.veloxplugin.DefaultFormToolbarPlugin;
@@ -141,6 +142,18 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     private static final String RPT_REGRESSION_SOFTWARE = "REGRESSION_SOFTWARE";
     private static final String RPT_VALIDATION_REPORT_NUMBER = "VALIDATION_REPORT_NUMBER";
     private static final String RPT_INSTRUMENT = "INSTRUMENT";
+    /** B2S1-261 [[RPT][NAME]] placeholders in Section 4. */
+    private static final String RPT_SAMPLES_RECEIVED = "SAMPLES_RECEIVED";
+    private static final String RPT_RECEIPT_CONDITION_TEXT = "RECEIPT_CONDITION_TEXT";
+    private static final String RPT_LAST_ANALYSIS_DATE = "LAST_ANALYSIS_DATE";
+    /** B2S1-261: Sample Receipt → C_ReceiptCondition value → wording in the receipt sentence, in this order. */
+    private static final Map<String, String> RECEIPT_CONDITION_WORDING = new LinkedHashMap<>();
+    static {
+        RECEIPT_CONDITION_WORDING.put("Dry Ice Present", "frozen on dry ice");
+        RECEIPT_CONDITION_WORDING.put("Frozen", "frozen");
+        RECEIPT_CONDITION_WORDING.put("Cold Pack/Wet Ice", "on wet ice");
+        RECEIPT_CONDITION_WORDING.put("Ambient", "at ambient temperature");
+    }
     /** 3.2 Regression Software default; the PI edits it in the preview for current studies (Rob, 18 Nov). */
     private static final String DEFAULT_REGRESSION_SOFTWARE = "Sapio";
     /**
@@ -266,6 +279,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         buildSampleTableRows(runData, assay, analyte, rowsToAdd, footnoteTerms, rptValues);
         Map<String, List<String>> repeatedRows = new LinkedHashMap<>();
         buildMethodsValues(runData, rptValues, repeatedRows);
+        buildReceiptValues(study, runData, rptValues);
         applyTables(template, tablesToReplace, rowsToAdd, footnoteTerms, repeatedRows);
         fillTemplate(template, study, project, directory, address, contact, assay, analyte, rptValues);
 
@@ -1089,6 +1103,58 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
             instrumentCells.add(escapeHtml(instrument));
         }
         repeatedRows.put(rptMacro(RPT_INSTRUMENT), instrumentCells);
+    }
+
+    /**
+     * B2S1-261 Section 4 values. One path load: Study → Sample → Sample Receipt.
+     * Samples received = Samples under the Study. Receipt condition = the distinct C_ReceiptCondition values,
+     * worded as in the ticket; with more than one, each is listed and the sentence refers to Table 1.
+     * "Damaged Container" (and any value not in the ticket's list) is not written into the sentence.
+     * Last analysis date = latest SBA_DateCompleted on the Master Assay's runs.
+     */
+    private void buildReceiptValues(StudyModel study, RunData runData, Map<String, String> rptValues)
+            throws Throwable {
+        relationshipMan.loadPath(List.of(study),
+                RelationshipPath.child(SampleModel.class).child(SampleReceiptModel.class));
+        List<SampleModel> samples = new ArrayList<>(study.get(Children.ofType(SampleModel.class)));
+        rptValues.put(RPT_SAMPLES_RECEIVED, String.valueOf(samples.size()));
+
+        Set<String> conditions = new HashSet<>();
+        for (SampleModel sample : samples) {
+            for (SampleReceiptModel receipt : sample.get(Children.ofType(SampleReceiptModel.class))) {
+                if (receipt.getC_ReceiptCondition() != null) {
+                    conditions.add(receipt.getC_ReceiptCondition().trim());
+                }
+            }
+        }
+        List<String> wording = new ArrayList<>();
+        for (Map.Entry<String, String> condition : RECEIPT_CONDITION_WORDING.entrySet()) {
+            if (conditions.contains(condition.getKey())) {
+                wording.add(condition.getValue());
+            }
+        }
+        String receiptText = joinWithAnd(wording);
+        if (wording.size() > 1) {
+            receiptText += " (see Table 1: Study Samples)";
+        }
+        rptValues.put(RPT_RECEIPT_CONDITION_TEXT, receiptText);
+
+        Long lastAnalysis = null;
+        for (SBA_MasterAssayRunModel run : runData.runs()) {
+            Long completed = run.getSBA_DateCompleted();
+            if (completed != null && (lastAnalysis == null || completed > lastAnalysis)) {
+                lastAnalysis = completed;
+            }
+        }
+        rptValues.put(RPT_LAST_ANALYSIS_DATE, displayValue("Date", lastAnalysis));
+    }
+
+    /** "a", "a and b", "a, b and c". */
+    private static String joinWithAnd(List<String> items) {
+        if (items.size() <= 1) {
+            return items.isEmpty() ? "" : items.get(0);
+        }
+        return String.join(", ", items.subList(0, items.size() - 1)) + " and " + items.get(items.size() - 1);
     }
 
     private static String rptMacro(String name) {
