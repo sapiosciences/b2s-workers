@@ -127,6 +127,14 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     private static final String TABLE_5_CAPTION = "Table 5:";
     private static final String TABLE_6_CAPTION = "Table 6:";
     private static final String TABLE_7_CAPTION = "Table 7:";
+    private static final String TABLE_8_CAPTION = "Table 8:";
+    /** Data record rows go before the template row holding this text (Table 8's summary rows). */
+    private static final String SUMMARY_ROW_MARKER = "Samples Passing";
+    /** C_ReanalysisReason value that marks an ISR result (B2S1-267). */
+    private static final String REANALYSIS_REASON_ISR = "ISR";
+    /** [[RPT][NAME]] placeholders in the Table 8 summary rows. */
+    private static final String RPT_ISR_N_OF_N = "ISR_N_OF_N";
+    private static final String RPT_ISR_PCT_PASS = "ISR_PCT_PASS";
     /** Pick list of Dose Route definitions for the Table 7 footnote, entries like "SC: Subcutaneous" (B2S1-266). */
     private static final String DOSE_ROUTE_DEFINITIONS_PICKLIST = "Report \u2013 Dose Route Definitions";
     /** Text before the Reasons For Reassay list in the Table 7 footnote. The term definitions sit before it. */
@@ -238,7 +246,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         Map<String, String> rowsToAdd = new LinkedHashMap<>();
         Map<String, String> footnoteTerms = new LinkedHashMap<>();
         buildControlTables(assay, runData, analyteName, tablesToReplace);
-        buildSampleTableRows(runData, analyteName, rowsToAdd, footnoteTerms);
+        buildSampleTableRows(runData, assay, analyte, rowsToAdd, footnoteTerms, rptValues);
         applyTables(template, tablesToReplace, rowsToAdd, footnoteTerms);
         fillTemplate(template, study, project, directory, address, contact, assay, analyte, rptValues);
 
@@ -753,12 +761,18 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     }
 
     /**
-     * B2S1-266: builds the Table 6 (Sample Analysis Results) and Table 7 (Sample Repeat Analysis) data record rows
-     * from the runs' sample results. Loads the Sample parents of the results used (1 call).
+     * B2S1-266 / B2S1-267: builds the Table 6 (Sample Analysis Results), Table 7 (Sample Repeat Analysis) and
+     * Table 8 (Incurred Sample Reanalysis) data record rows from the runs' sample results, plus the Table 8 n/N and
+     * Percent Passing values. Loads the Sample parents of the results used (1 call).
      * Notes are left blank and Time Point shows the number (no pre-dose rule yet).
      */
-    private void buildSampleTableRows(RunData runData, String analyteName, Map<String, String> rowsToAdd,
-            Map<String, String> footnoteTerms) throws Throwable {
+    private void buildSampleTableRows(RunData runData, SBA_MasterAssayModel assay, SBA_AssayAnalyteModel analyte,
+            Map<String, String> rowsToAdd, Map<String, String> footnoteTerms, Map<String, String> rptValues)
+            throws Throwable {
+        String analyteName = analyte == null ? null : analyte.getSBA_AnalyteName();
+        // B2S1-267 limits: Pass/Fail against the analyte's ISR difference limit, "*" against the assay's study-sample %CV limit
+        Double isrDiffLimit = analyte == null ? null : analyte.getSBA_IsrDiffPercentLimit();
+        Double cvLimit = assay.getSBA_CVOfUnknownSample();
         List<SampleRunResult> runResults = new ArrayList<>();
         List<SBA_AssayRunSampleResultModel> results = new ArrayList<>();
         for (SBA_MasterAssayRunModel run : runData.runs()) {
@@ -770,10 +784,10 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
                 }
             }
         }
-        if (results.isEmpty()) {
-            return;
+        // No early return: the Table 7 footnote and Table 8 n/N values are still set when there are no results
+        if (!results.isEmpty()) {
+            relationshipMan.loadParents(results, SampleModel.class);
         }
-        relationshipMan.loadParents(results, SampleModel.class);
 
         Map<Long, SampleResults> resultsBySample = new LinkedHashMap<>();
         for (SampleRunResult entry : runResults) {
@@ -797,6 +811,9 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         Set<String> table7Values = new HashSet<>();
         Set<String> table7Reasons = new HashSet<>();
         Set<String> table7DoseRoutes = new HashSet<>();
+        StringBuilder table8 = new StringBuilder();
+        int isrPassing = 0;
+        int isrEvaluable = 0;
         for (SampleResults sampleResults : samples) {
             SampleModel sample = sampleResults.sample();
             SBA_AssayRunSampleResultModel reportable = null;
@@ -820,6 +837,50 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
                     reportableText(reportable),
                     ""));
 
+            // Table 8 (B2S1-267): one data record row per ISR result (C_ReanalysisReason = ISR), not on a rejected run,
+            // paired with the sample's reportable non-ISR result as the original.
+            SBA_AssayRunSampleResultModel original =
+                    reportable != null && !REANALYSIS_REASON_ISR.equals(reportable.getC_ReanalysisReason()) ? reportable : null;
+            SampleRunResult originalEntry = null;
+            for (SampleRunResult entry : sampleResults.results()) {
+                if (entry.result() == original) {
+                    originalEntry = entry;
+                }
+            }
+            for (SampleRunResult entry : sampleResults.results()) {
+                if (entry.rejected() || !REANALYSIS_REASON_ISR.equals(entry.result().getC_ReanalysisReason())) {
+                    continue;
+                }
+                SBA_AssayRunSampleResultModel isr = entry.result();
+                Double isrCv = isr.getSBA_SignalCV();
+                boolean excluded = isrCv != null && cvLimit != null && isrCv > cvLimit;
+                Double pctDiff = original == null ? null : isrPercentDiff(original, isr);
+                String passFail = "";
+                if (excluded) {
+                    passFail = "Excluded";
+                } else if (pctDiff != null && isrDiffLimit != null) {
+                    boolean pass = Math.abs(pctDiff) <= isrDiffLimit;
+                    passFail = pass ? "Pass" : "Fail";
+                    isrEvaluable++;
+                    if (pass) {
+                        isrPassing++;
+                    }
+                }
+                // Subject, Dose Route, Study Day, Hour Nominal, Original Run ID, Original Result, ISR Run ID,
+                // ISR Result, %Diff, Pass/Fail
+                appendBodyRow(table8, List.of(
+                        subjectId,
+                        escapeHtml(StringUtils.trimToEmpty(sample.getC_DoseRoute())),
+                        studyDay,
+                        timePoint,
+                        originalEntry == null ? "" : escapeHtml(originalEntry.run().getSBA_RunId()),
+                        original == null ? "" : resultText(original),
+                        escapeHtml(entry.run().getSBA_RunId()),
+                        resultText(isr) + (excluded ? "*" : ""),
+                        pctDiff == null ? "" : formatOneDecimal(pctDiff),
+                        passFail));
+            }
+
             // Table 7: samples tested more than once, not counting results on rejected runs (same as B2S1-232).
             List<SampleRunResult> tested = new ArrayList<>();
             for (SampleRunResult entry : sampleResults.results()) {
@@ -831,17 +892,17 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
                 continue;
             }
             tested.sort(Comparator.comparing(entry -> entry.result().getRecordId()));
-            SampleRunResult original = tested.get(0);
+            SampleRunResult firstTest = tested.get(0);
             SampleRunResult reanalysis = tested.get(tested.size() - 1);
             for (SampleRunResult entry : tested) {
-                if (entry != original && entry.result() == reportable) {
+                if (entry != firstTest && entry.result() == reportable) {
                     reanalysis = entry;
                 }
             }
-            String originalConc = resultText(original.result());
+            String originalConc = resultText(firstTest.result());
             String reanalysisConc = resultText(reanalysis.result());
             String reportedConc = reportableText(reportable);
-            String reason = StringUtils.defaultString(original.result().getC_ReanalysisReason());
+            String reason = StringUtils.defaultString(firstTest.result().getC_ReanalysisReason());
             String doseRoute = StringUtils.trimToEmpty(sample.getC_DoseRoute());
             table7Values.addAll(List.of(originalConc, reanalysisConc, reportedConc));
             table7Reasons.add(reason);
@@ -856,7 +917,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
                     studyDay,
                     timePoint,
                     originalConc,
-                    escapeHtml(original.run().getSBA_RunId()),
+                    escapeHtml(firstTest.run().getSBA_RunId()),
                     escapeHtml(reason),
                     reanalysisConc,
                     escapeHtml(reanalysis.run().getSBA_RunId()),
@@ -866,6 +927,32 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         rowsToAdd.put(TABLE_6_CAPTION, table6.toString());
         rowsToAdd.put(TABLE_7_CAPTION, table7.toString());
         footnoteTerms.put(TABLE_7_CAPTION, table7FootnoteTerms(table7Values, table7Reasons, table7DoseRoutes));
+        rowsToAdd.put(TABLE_8_CAPTION, table8.toString());
+        // Excluded rows are left out of n/N, so N is the number of evaluable ISR samples (B2S1-267)
+        rptValues.put(RPT_ISR_N_OF_N, isrEvaluable == 0 ? "" : isrPassing + "/" + isrEvaluable);
+        rptValues.put(RPT_ISR_PCT_PASS,
+                isrEvaluable == 0 ? "" : formatOneDecimal(100.0 * isrPassing / isrEvaluable) + "%");
+    }
+
+    /**
+     * B2S1-267: (ISR - original) / mean of the two x 100, from Mean Concentration. Null when either result is out of
+     * range (BLQ / ALQ), has no concentration, or the mean is 0.
+     */
+    private static Double isrPercentDiff(SBA_AssayRunSampleResultModel original, SBA_AssayRunSampleResultModel isr) {
+        if (outOfRangeText(original) != null || outOfRangeText(isr) != null) {
+            return null;
+        }
+        Double originalConc = original.getSBA_MeanConcentration();
+        Double isrConc = isr.getSBA_MeanConcentration();
+        if (originalConc == null || isrConc == null) {
+            return null;
+        }
+        double mean = (originalConc + isrConc) / 2.0;
+        return mean == 0 ? null : (isrConc - originalConc) / mean * 100.0;
+    }
+
+    private static String formatOneDecimal(double value) {
+        return String.format(java.util.Locale.ROOT, "%.1f", value);
     }
 
     /**
@@ -951,8 +1038,8 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     }
 
     /**
-     * One pass over the template: swaps whole tables (Tables 3 and 5) and adds data record rows to the end of
-     * existing tables (Tables 6 and 7). Both are found by the first table after their caption text.
+     * One pass over the template: swaps whole tables (Tables 3 and 5), adds data record rows to existing tables
+     * (Tables 6, 7 and 8, above any summary rows) and fills the Table 7 footnote terms. Both are found by the first table after their caption text.
      */
     private static void applyTables(RbTemplate template, Map<String, String> tablesToReplace,
             Map<String, String> rowsToAdd, Map<String, String> footnoteTerms) {
@@ -975,6 +1062,14 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
                 int tableEnd = bounds[1] - "</table>".length();
                 int tbodyEnd = html.lastIndexOf("</tbody>", tableEnd);
                 int insertAt = tbodyEnd > bounds[0] ? tbodyEnd : tableEnd;
+                // Tables with summary rows (Table 8) get their data record rows above the first summary row
+                int markerAt = html.indexOf(SUMMARY_ROW_MARKER, bounds[0]);
+                if (markerAt >= 0 && markerAt < tableEnd) {
+                    int rowStart = html.lastIndexOf("<tr", markerAt);
+                    if (rowStart > bounds[0]) {
+                        insertAt = rowStart;
+                    }
+                }
                 html = html.substring(0, insertAt) + rows.getValue() + html.substring(insertAt);
             }
             for (Map.Entry<String, String> terms : footnoteTerms.entrySet()) {
