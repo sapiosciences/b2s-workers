@@ -73,6 +73,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -135,6 +136,22 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     /** [[RPT][NAME]] placeholders in the Table 8 summary rows. */
     private static final String RPT_ISR_N_OF_N = "ISR_N_OF_N";
     private static final String RPT_ISR_PCT_PASS = "ISR_PCT_PASS";
+    /** B2S1-260 [[RPT][NAME]] placeholders in Section 3. */
+    private static final String RPT_CURVE_FIT_MODEL = "CURVE_FIT_MODEL";
+    private static final String RPT_REGRESSION_SOFTWARE = "REGRESSION_SOFTWARE";
+    private static final String RPT_VALIDATION_REPORT_NUMBER = "VALIDATION_REPORT_NUMBER";
+    private static final String RPT_INSTRUMENT = "INSTRUMENT";
+    /** 3.2 Regression Software default; the PI edits it in the preview for current studies (Rob, 18 Nov). */
+    private static final String DEFAULT_REGRESSION_SOFTWARE = "Sapio";
+    /**
+     * B2S1-260 values with no source yet (ticket gaps, B2S1-186, 26.10) or entered by the PI.
+     * AC 6: a pre-filled value with no data shows as a visible blank.
+     */
+    private static final List<String> RPT_BLANK_SECTION_3 = List.of(
+            "WEIGHTING", "MRD", "REFERENCE_STANDARD", "ANCHOR_CONCENTRATIONS",
+            "QC_LEVELS_AND_CONCENTRATIONS", "QC_CONCENTRATIONS", "STD_LOWEST", "STD_HIGHEST",
+            "INSTRUMENT_MODEL", "SAPIO_VERSION",
+            "REAGENT_NAME", "REAGENT_VENDOR", "REAGENT_PART_LOT", "REAGENT_EXPIRY");
     /** Pick list of Dose Route definitions for the Table 7 footnote, entries like "SC: Subcutaneous" (B2S1-266). */
     private static final String DOSE_ROUTE_DEFINITIONS_PICKLIST = "Report \u2013 Dose Route Definitions";
     /** Text before the Reasons For Reassay list in the Table 7 footnote. The term definitions sit before it. */
@@ -247,7 +264,9 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         Map<String, String> footnoteTerms = new LinkedHashMap<>();
         buildControlTables(assay, runData, analyteName, tablesToReplace);
         buildSampleTableRows(runData, assay, analyte, rowsToAdd, footnoteTerms, rptValues);
-        applyTables(template, tablesToReplace, rowsToAdd, footnoteTerms);
+        Map<String, List<String>> repeatedRows = new LinkedHashMap<>();
+        buildMethodsValues(runData, rptValues, repeatedRows);
+        applyTables(template, tablesToReplace, rowsToAdd, footnoteTerms, repeatedRows);
         fillTemplate(template, study, project, directory, address, contact, assay, analyte, rptValues);
 
         for (RbEntry entry : template.getEntryList()) {
@@ -1038,11 +1057,71 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     }
 
     /**
+     * B2S1-260 Section 3 values from the runs already loaded (no extra database calls):
+     * 3.2 Curve Fit Model = distinct SBA_CurveFitModelName on accepted plates of counted runs, comma-separated;
+     * 3.2 Regression Software defaults to Sapio; Validation Study ID is entered by the PI (blank);
+     * 3.6 one Equipment data record row per distinct SBA_Instrument on counted runs.
+     * Values with no source are blank (AC 6).
+     */
+    private static void buildMethodsValues(RunData runData, Map<String, String> rptValues,
+            Map<String, List<String>> repeatedRows) {
+        Set<String> curveFitModels = new LinkedHashSet<>();
+        Set<String> instruments = new LinkedHashSet<>();
+        for (SBA_MasterAssayRunModel run : runData.countedRuns()) {
+            if (StringUtils.isNotBlank(run.getSBA_Instrument())) {
+                instruments.add(run.getSBA_Instrument().trim());
+            }
+            for (SBA_AssayRunResultModel plate : run.get(Children.ofType(SBA_AssayRunResultModel.class))) {
+                if (MasterAssayRunApprovalHelper.ACCEPT.equals(plate.getSBA_AcceptOrReject())
+                        && StringUtils.isNotBlank(plate.getSBA_CurveFitModelName())) {
+                    curveFitModels.add(plate.getSBA_CurveFitModelName().trim());
+                }
+            }
+        }
+        rptValues.put(RPT_CURVE_FIT_MODEL, escapeHtml(String.join(", ", curveFitModels)));
+        rptValues.put(RPT_REGRESSION_SOFTWARE, DEFAULT_REGRESSION_SOFTWARE);
+        rptValues.put(RPT_VALIDATION_REPORT_NUMBER, "");
+        for (String name : RPT_BLANK_SECTION_3) {
+            rptValues.put(name, "");
+        }
+        List<String> instrumentCells = new ArrayList<>();
+        for (String instrument : instruments) {
+            instrumentCells.add(escapeHtml(instrument));
+        }
+        repeatedRows.put(rptMacro(RPT_INSTRUMENT), instrumentCells);
+    }
+
+    private static String rptMacro(String name) {
+        return "[[RPT][" + name + "]]";
+    }
+
+    /**
+     * Repeats the template {@code <tr>} holding the marker once per value, with the marker replaced by that value.
+     * The row's other placeholders are kept for fillTemplate. With no values the marker is blanked, so the row
+     * shows as a visible blank (B2S1-260 AC 6). Without the marker the HTML is unchanged.
+     */
+    private static String repeatTemplateRow(String html, String marker, List<String> values) {
+        int markerAt = html.indexOf(marker);
+        int rowStart = markerAt < 0 ? -1 : html.lastIndexOf("<tr", markerAt);
+        int rowEnd = rowStart < 0 ? -1 : html.indexOf("</tr>", markerAt);
+        if (rowEnd < 0) {
+            return html;
+        }
+        rowEnd += "</tr>".length();
+        String row = html.substring(rowStart, rowEnd);
+        StringBuilder rows = new StringBuilder();
+        for (String value : values.isEmpty() ? List.of("") : values) {
+            rows.append(row.replace(marker, value));
+        }
+        return html.substring(0, rowStart) + rows + html.substring(rowEnd);
+    }
+
+    /**
      * One pass over the template: swaps whole tables (Tables 3 and 5), adds data record rows to existing tables
      * (Tables 6, 7 and 8, above any summary rows) and fills the Table 7 footnote terms. Both are found by the first table after their caption text.
      */
     private static void applyTables(RbTemplate template, Map<String, String> tablesToReplace,
-            Map<String, String> rowsToAdd, Map<String, String> footnoteTerms) {
+            Map<String, String> rowsToAdd, Map<String, String> footnoteTerms, Map<String, List<String>> repeatedRows) {
         for (RbEntry entry : template.getEntryList()) {
             if (!(entry instanceof RbStaticTextEntry text) || !text.hasStaticHtml()) {
                 continue;
@@ -1074,6 +1153,9 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
             }
             for (Map.Entry<String, String> terms : footnoteTerms.entrySet()) {
                 html = replaceFootnoteTerms(html, terms.getKey(), terms.getValue());
+            }
+            for (Map.Entry<String, List<String>> repeat : repeatedRows.entrySet()) {
+                html = repeatTemplateRow(html, repeat.getKey(), repeat.getValue());
             }
             text.setStaticHtml(html);
         }
