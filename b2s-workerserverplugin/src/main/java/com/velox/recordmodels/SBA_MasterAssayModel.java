@@ -22,6 +22,33 @@ public class SBA_MasterAssayModel extends AbstractRecordModelWrapper {
 	public static final String DATA_TYPE_NAME = "SBA_MasterAssay";
 
 	/**
+	 * <b>Data Field Name</b>: C_LTSDays<br/>
+	 * <br/>
+	 * <b>Display Name</b>: LTS Days<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 */
+	public static final String C___LTSDAYS = "C_LTSDays";
+
+	/**
+	 * <b>Data Field Name</b>: C_MRD<br/>
+	 * <br/>
+	 * <b>Display Name</b>: MRD<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 */
+	public static final String C___MRD = "C_MRD";
+
+	/**
+	 * <b>Data Field Name</b>: C_ValidationType<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Validation Type<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 */
+	public static final String C___VALIDATION_TYPE = "C_ValidationType";
+
+	/**
 	 * <b>Data Field Name</b>: CreatedBy<br/>
 	 * <br/>
 	 * <b>Display Name</b>: Created By<br/>
@@ -941,6 +968,96 @@ public class SBA_MasterAssayModel extends AbstractRecordModelWrapper {
 
 	protected SBA_MasterAssayModel(RecordModel backingModel) {
 		super(backingModel);
+	}
+	
+	/**
+	 * Retrieves the value stored on the {@link #C___LTSDAYS} field via {@link #getField(String)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_LTSDays<br/>
+	 * <br/>
+	 * <b>Display Name</b>: LTS Days<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @return the value stored on the "C_LTSDays" field
+	 */
+	public Integer getC_LTSDays() {
+		return getField(C___LTSDAYS);
+	}
+	
+	/**
+	 * Sets the value stored on the {@link #C___LTSDAYS} field via {@link #setField(String, Object)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_LTSDays<br/>
+	 * <br/>
+	 * <b>Display Name</b>: LTS Days<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @param value The value to set on the "C_LTSDays" field
+	 */
+	public void setC_LTSDays(Integer value) {
+		setField(C___LTSDAYS, value);
+	}
+	
+	/**
+	 * Retrieves the value stored on the {@link #C___MRD} field via {@link #getField(String)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_MRD<br/>
+	 * <br/>
+	 * <b>Display Name</b>: MRD<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @return the value stored on the "C_MRD" field
+	 */
+	public String getC_MRD() {
+		return getField(C___MRD);
+	}
+	
+	/**
+	 * Sets the value stored on the {@link #C___MRD} field via {@link #setField(String, Object)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_MRD<br/>
+	 * <br/>
+	 * <b>Display Name</b>: MRD<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @param value The value to set on the "C_MRD" field
+	 */
+	public void setC_MRD(String value) {
+		setField(C___MRD, value);
+	}
+	
+	/**
+	 * Retrieves the value stored on the {@link #C___VALIDATION_TYPE} field via {@link #getField(String)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_ValidationType<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Validation Type<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @return the value stored on the "C_ValidationType" field
+	 */
+	public String getC_ValidationType() {
+		return getField(C___VALIDATION_TYPE);
+	}
+	
+	/**
+	 * Sets the value stored on the {@link #C___VALIDATION_TYPE} field via {@link #setField(String, Object)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_ValidationType<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Validation Type<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @param value The value to set on the "C_ValidationType" field
+	 */
+	public void setC_ValidationType(String value) {
+		setField(C___VALIDATION_TYPE, value);
 	}
 	
 	/**
