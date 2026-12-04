@@ -154,6 +154,17 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         RECEIPT_CONDITION_WORDING.put("Cold Pack/Wet Ice", "on wet ice");
         RECEIPT_CONDITION_WORDING.put("Ambient", "at ambient temperature");
     }
+    private static final String RPT_MRD = "MRD";
+    private static final String RPT_STD_LOWEST = "STD_LOWEST";
+    private static final String RPT_STD_HIGHEST = "STD_HIGHEST";
+    private static final String RPT_QC_CONCENTRATIONS = "QC_CONCENTRATIONS";
+    private static final String RPT_QC_LEVELS_AND_CONCENTRATIONS = "QC_LEVELS_AND_CONCENTRATIONS";
+    /** 3.2 acceptance criteria lines for the Calibration Curve – Quantitative Range and Quality Controls rows. */
+    private static final String RPT_STD_ACCEPTANCE_CRITERIA = "STD_ACCEPTANCE_CRITERIA";
+    private static final String RPT_QC_ACCEPTANCE_CRITERIA = "QC_ACCEPTANCE_CRITERIA";
+    /** A Standard or QC whose DataRecordName contains this text is the LLOQ / ULOQ level. */
+    private static final String LLOQ_MARKER = "LLOQ";
+    private static final String ULOQ_MARKER = "ULOQ";
     /** 3.2 Regression Software default; the PI edits it in the preview for current studies (Rob, 18 Nov). */
     private static final String DEFAULT_REGRESSION_SOFTWARE = "Sapio";
     /**
@@ -161,8 +172,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
      * AC 6: a pre-filled value with no data shows as a visible blank.
      */
     private static final List<String> RPT_BLANK_SECTION_3 = List.of(
-            "WEIGHTING", "MRD", "REFERENCE_STANDARD", "ANCHOR_CONCENTRATIONS",
-            "QC_LEVELS_AND_CONCENTRATIONS", "QC_CONCENTRATIONS", "STD_LOWEST", "STD_HIGHEST",
+            "WEIGHTING", "REFERENCE_STANDARD", "ANCHOR_CONCENTRATIONS",
             "INSTRUMENT_MODEL", "SAPIO_VERSION",
             "REAGENT_NAME", "REAGENT_VENDOR", "REAGENT_PART_LOT", "REAGENT_EXPIRY");
     /** Pick list of Dose Route definitions for the Table 7 footnote, entries like "SC: Subcutaneous" (B2S1-266). */
@@ -275,10 +285,10 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         Map<String, String> tablesToReplace = new LinkedHashMap<>();
         Map<String, String> rowsToAdd = new LinkedHashMap<>();
         Map<String, String> footnoteTerms = new LinkedHashMap<>();
-        buildControlTables(assay, runData, analyteName, tablesToReplace);
+        buildControlTables(assay, runData, analyteName, tablesToReplace, rptValues);
         buildSampleTableRows(runData, assay, analyte, rowsToAdd, footnoteTerms, rptValues);
         Map<String, List<String>> repeatedRows = new LinkedHashMap<>();
-        buildMethodsValues(runData, rptValues, repeatedRows);
+        buildMethodsValues(assay, runData, rptValues, repeatedRows);
         buildReceiptValues(study, runData, rptValues);
         applyTables(template, tablesToReplace, rowsToAdd, footnoteTerms, repeatedRows);
         fillTemplate(template, study, project, directory, address, contact, assay, analyte, rptValues);
@@ -584,7 +594,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
      * Missing records leave blank cells. Nothing here stops the report.
      */
     private void buildControlTables(SBA_MasterAssayModel assay, RunData runData, String analyteName,
-            Map<String, String> tablesToReplace) throws Throwable {
+            Map<String, String> tablesToReplace, Map<String, String> rptValues) throws Throwable {
         // Accepted plates (SBA_AcceptOrReject = Accept) and the control results for this analyte with the same Plate ID on the same run.
         Map<String, List<SBA_AssayRunControlResultModel>> controlsByPlate = new LinkedHashMap<>();
         List<SBA_AssayRunControlResultModel> controls = new ArrayList<>();
@@ -617,6 +627,9 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         // Group each plate's controls under their Standard or QC, and collect the levels.
         Map<Long, Level> standardLevels = new HashMap<>();
         Map<Long, Level> qcLevels = new HashMap<>();
+        // The Standard and QC records themselves, for the 3.2 acceptance limits (B2S1-260)
+        Map<Long, RecordModel> standardParents = new LinkedHashMap<>();
+        Map<Long, RecordModel> qcParents = new LinkedHashMap<>();
         List<AcceptedPlate> plates = new ArrayList<>();
         for (Map.Entry<String, List<SBA_AssayRunControlResultModel>> entry : controlsByPlate.entrySet()) {
             Map<Long, List<SBA_AssayRunControlResultModel>> byLevel = new HashMap<>();
@@ -633,6 +646,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
                     continue;
                 }
                 long parentId = parent.getRecordId();
+                (levels == qcLevels ? qcParents : standardParents).putIfAbsent(parentId, parent);
                 Level level = levels.get(parentId);
                 if (level == null || (level.nominal() == null && control.getSBA_TheoreticalValue() != null)) {
                     levels.put(parentId, new Level(parentId,
@@ -661,6 +675,147 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
 
         tablesToReplace.put(TABLE_3_CAPTION, buildStandardsTable(standards, plates, statsByLevel));
         tablesToReplace.put(TABLE_5_CAPTION, buildQcTable(qcs, plates, statsByLevel));
+
+        // B2S1-260 Sections 3.2, 3.4 and 3.5: method-level nominals (Rob, 3 Dec)
+        Map<String, Double> standardNominals = methodNominals(CONTROL_TYPE_STANDARD, standards, statsByLevel);
+        Map<String, Double> qcNominals = methodNominals(CONTROL_TYPE_QC, qcs, statsByLevel);
+        List<Double> standardValues = new ArrayList<>(standardNominals.values());
+        rptValues.put(RPT_STD_LOWEST, standardValues.isEmpty() ? "" : displayValue("", standardValues.get(0)));
+        rptValues.put(RPT_STD_HIGHEST,
+                standardValues.isEmpty() ? "" : displayValue("", standardValues.get(standardValues.size() - 1)));
+        List<String> qcConcentrations = new ArrayList<>();
+        List<String> qcLevelLabels = new ArrayList<>();
+        for (Map.Entry<String, Double> qc : qcNominals.entrySet()) {
+            qcConcentrations.add(displayValue("", qc.getValue()));
+            qcLevelLabels.add(escapeHtml(qc.getKey()) + ": " + displayValue("", qc.getValue()));
+        }
+        String unit = escapeHtml(StringUtils.trimToEmpty(assay.getSBA_ConcentrationUnits()));
+        rptValues.put(RPT_QC_CONCENTRATIONS, String.join(", ", qcConcentrations));
+        rptValues.put(RPT_QC_LEVELS_AND_CONCENTRATIONS,
+                qcLevelLabels.isEmpty() ? "" : String.join(", ", qcLevelLabels) + (unit.isEmpty() ? "" : " " + unit));
+
+        // B2S1-260 3.2 acceptance criteria (Lindsey, 3 Dec): each level's own CV / Max Bias %, CV falling back to
+        // the Assay's Max QC CV% (or Max STD CV% for standards); LLOQ / ULOQ shown separately when they differ.
+        rptValues.put(RPT_STD_ACCEPTANCE_CRITERIA, acceptanceText(standardParents.values(),
+                SBA_MasterAssayStandardModel.SBA___CVPERCENT_LIMIT, SBA_MasterAssayStandardModel.SBA___FLAG_PCT_DIFF,
+                SBA_MasterAssayStandardModel.DATA_RECORD_NAME, assay.getSBA_CVOfSTD(),
+                "lower limit of quantitation (LLOQ)", "upper limit of quantitation (ULOQ)",
+                "lower limit of quantitation (LLOQ) and upper limit of quantitation (ULOQ)"));
+        rptValues.put(RPT_QC_ACCEPTANCE_CRITERIA, acceptanceText(qcParents.values(),
+                SBA_MasterAssayQCModel.SBA___CVPERCENT_LIMIT, SBA_MasterAssayQCModel.SBA___FLAG_PCT_DIFF,
+                SBA_MasterAssayQCModel.DATA_RECORD_NAME, assay.getSBA_CVOfQC(),
+                "LLOQ", "ULOQ", "LLOQ and ULOQ"));
+    }
+
+    /** One level's acceptance limits. Either can be null (not set). */
+    private record AcceptanceLimits(Double bias, Double cv) {
+    }
+
+    /**
+     * B2S1-260 3.2 acceptance lines, in the template's layout: "± [bias]% Bias and ≤ [CV]% CV" for the other levels,
+     * then the LLOQ / ULOQ levels (DataRecordName contains LLOQ / ULOQ) on their own line when their limits differ.
+     * CV is the level's own limit, else the Assay fallback; bias is the level's own Max Bias % only.
+     * Where levels disagree, the most common limits are used. Lines are joined with {@code <br>}.
+     */
+    private static String acceptanceText(java.util.Collection<RecordModel> levels, String cvField, String biasField,
+            String nameField, Double cvFallback, String lloqLabel, String uloqLabel, String bothLabel) {
+        List<AcceptanceLimits> other = new ArrayList<>();
+        List<AcceptanceLimits> lloq = new ArrayList<>();
+        List<AcceptanceLimits> uloq = new ArrayList<>();
+        for (RecordModel level : levels) {
+            Double cv = toDouble(level.getField(cvField));
+            AcceptanceLimits limits = new AcceptanceLimits(toDouble(level.getField(biasField)), cv != null ? cv : cvFallback);
+            String name = StringUtils.defaultString((String) level.getField(nameField));
+            if (name.contains(LLOQ_MARKER)) {
+                lloq.add(limits);
+            } else if (name.contains(ULOQ_MARKER)) {
+                uloq.add(limits);
+            } else {
+                other.add(limits);
+            }
+        }
+        AcceptanceLimits common = mostCommon(other);
+        AcceptanceLimits low = mostCommon(lloq);
+        AcceptanceLimits high = mostCommon(uloq);
+        List<String> lines = new ArrayList<>();
+        if (common != null) {
+            lines.add(limitsText(common));
+        }
+        boolean lowDiffers = low != null && !low.equals(common);
+        boolean highDiffers = high != null && !high.equals(common);
+        if (lowDiffers && highDiffers && low.equals(high)) {
+            lines.add(limitsText(low) + " at " + bothLabel);
+        } else {
+            if (lowDiffers) {
+                lines.add(limitsText(low) + " at " + lloqLabel);
+            }
+            if (highDiffers) {
+                lines.add(limitsText(high) + " at " + uloqLabel);
+            }
+        }
+        lines.removeIf(line -> line.isEmpty() || line.startsWith(" at "));
+        return String.join("<br>", lines);
+    }
+
+    /** "± 20.0% Bias and ≤ 20.0% CV"; a part with no limit is left out. */
+    private static String limitsText(AcceptanceLimits limits) {
+        List<String> parts = new ArrayList<>();
+        if (limits.bias() != null) {
+            parts.add("&plusmn; " + formatOneDecimal(limits.bias()) + "% Bias");
+        }
+        if (limits.cv() != null) {
+            parts.add("&le; " + formatOneDecimal(limits.cv()) + "% CV");
+        }
+        return String.join(" and ", parts);
+    }
+
+    /** The limits shared by the most levels (first seen wins a tie). Null when there are none. */
+    private static AcceptanceLimits mostCommon(List<AcceptanceLimits> limits) {
+        Map<AcceptanceLimits, Integer> counts = new LinkedHashMap<>();
+        for (AcceptanceLimits limit : limits) {
+            counts.merge(limit, 1, Integer::sum);
+        }
+        AcceptanceLimits best = null;
+        int bestCount = 0;
+        for (Map.Entry<AcceptanceLimits, Integer> count : counts.entrySet()) {
+            if (count.getValue() > bestCount) {
+                best = count.getKey();
+                bestCount = count.getValue();
+            }
+        }
+        return best;
+    }
+
+    private static Double toDouble(Object value) {
+        return value instanceof Number number ? number.doubleValue() : null;
+    }
+
+    /**
+     * Level name → method-level nominal for one control type, lowest first (B2S1-260, Rob 3 Dec):
+     * C_InterAssayLevelResult.C_NominalConcentration, falling back to the runs' SBA_TheoreticalValue for a level
+     * with no inter-assay result. Levels with no nominal are left out.
+     */
+    private static Map<String, Double> methodNominals(String controlType, List<Level> runLevels,
+            Map<String, C_InterAssayLevelResultModel> statsByLevel) {
+        Map<String, Double> nominals = new HashMap<>();
+        for (C_InterAssayLevelResultModel stats : statsByLevel.values()) {
+            if (controlType.equals(stats.getC_ControlType()) && stats.getC_Level() != null
+                    && stats.getC_NominalConcentration() != null) {
+                nominals.put(stats.getC_Level(), stats.getC_NominalConcentration());
+            }
+        }
+        for (Level level : runLevels) {
+            if (level.nominal() != null) {
+                nominals.putIfAbsent(level.name(), level.nominal());
+            }
+        }
+        List<Map.Entry<String, Double>> sorted = new ArrayList<>(nominals.entrySet());
+        sorted.sort(Map.Entry.comparingByValue());
+        Map<String, Double> ordered = new LinkedHashMap<>();
+        for (Map.Entry<String, Double> entry : sorted) {
+            ordered.put(entry.getKey(), entry.getValue());
+        }
+        return ordered;
     }
 
     /** True when the result is for the report's analyte. With no analyte name every result counts. */
@@ -1077,7 +1232,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
      * 3.6 one Equipment data record row per distinct SBA_Instrument on counted runs.
      * Values with no source are blank (AC 6).
      */
-    private static void buildMethodsValues(RunData runData, Map<String, String> rptValues,
+    private static void buildMethodsValues(SBA_MasterAssayModel assay, RunData runData, Map<String, String> rptValues,
             Map<String, List<String>> repeatedRows) {
         Set<String> curveFitModels = new LinkedHashSet<>();
         Set<String> instruments = new LinkedHashSet<>();
@@ -1094,6 +1249,8 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         }
         rptValues.put(RPT_CURVE_FIT_MODEL, escapeHtml(String.join(", ", curveFitModels)));
         rptValues.put(RPT_REGRESSION_SOFTWARE, DEFAULT_REGRESSION_SOFTWARE);
+        // 3.2 MRD: SBA_MasterAssay.C_MRD, entered by the PI (Rob, 3 Dec)
+        rptValues.put(RPT_MRD, escapeHtml(assay.getC_MRD()));
         rptValues.put(RPT_VALIDATION_REPORT_NUMBER, "");
         for (String name : RPT_BLANK_SECTION_3) {
             rptValues.put(name, "");
