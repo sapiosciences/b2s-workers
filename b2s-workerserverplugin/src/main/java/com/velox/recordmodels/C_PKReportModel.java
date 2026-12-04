@@ -31,6 +31,15 @@ public class C_PKReportModel extends AbstractRecordModelWrapper {
 	public static final String C___ASSAY = "C_Assay";
 
 	/**
+	 * <b>Data Field Name</b>: C_ContentHash<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Content Hash<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 */
+	public static final String C___CONTENT_HASH = "C_ContentHash";
+
+	/**
 	 * <b>Data Field Name</b>: C_ManagementSignatory<br/>
 	 * <br/>
 	 * <b>Display Name</b>: Management Signatory<br/>
@@ -38,6 +47,15 @@ public class C_PKReportModel extends AbstractRecordModelWrapper {
 	 * <b>Description</b>: No Description
 	 */
 	public static final String C___MANAGEMENT_SIGNATORY = "C_ManagementSignatory";
+
+	/**
+	 * <b>Data Field Name</b>: C_QAAuditDates<br/>
+	 * <br/>
+	 * <b>Display Name</b>: QA Audit Dates<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 */
+	public static final String C___QAAUDIT_DATES = "C_QAAuditDates";
 
 	/**
 	 * <b>Data Field Name</b>: C_ReportDate<br/>
@@ -74,6 +92,15 @@ public class C_PKReportModel extends AbstractRecordModelWrapper {
 	 * <b>Description</b>: No Description
 	 */
 	public static final String C___STATUS = "C_Status";
+
+	/**
+	 * <b>Data Field Name</b>: C_SummaryOfChanges<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Summary Of Changes<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 */
+	public static final String C___SUMMARY_OF_CHANGES = "C_SummaryOfChanges";
 
 	/**
 	 * <b>Data Field Name</b>: CreatedBy<br/>
@@ -191,6 +218,36 @@ public class C_PKReportModel extends AbstractRecordModelWrapper {
 	}
 	
 	/**
+	 * Retrieves the value stored on the {@link #C___CONTENT_HASH} field via {@link #getField(String)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_ContentHash<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Content Hash<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @return the value stored on the "C_ContentHash" field
+	 */
+	public String getC_ContentHash() {
+		return getField(C___CONTENT_HASH);
+	}
+	
+	/**
+	 * Sets the value stored on the {@link #C___CONTENT_HASH} field via {@link #setField(String, Object)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_ContentHash<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Content Hash<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @param value The value to set on the "C_ContentHash" field
+	 */
+	public void setC_ContentHash(String value) {
+		setField(C___CONTENT_HASH, value);
+	}
+	
+	/**
 	 * Retrieves the value stored on the {@link #C___MANAGEMENT_SIGNATORY} field via {@link #getField(String)}<br/>
 	 * <br/>
 	 * <b>Data Field Name</b>: C_ManagementSignatory<br/>
@@ -218,6 +275,36 @@ public class C_PKReportModel extends AbstractRecordModelWrapper {
 	 */
 	public void setC_ManagementSignatory(String value) {
 		setField(C___MANAGEMENT_SIGNATORY, value);
+	}
+	
+	/**
+	 * Retrieves the value stored on the {@link #C___QAAUDIT_DATES} field via {@link #getField(String)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_QAAuditDates<br/>
+	 * <br/>
+	 * <b>Display Name</b>: QA Audit Dates<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @return the value stored on the "C_QAAuditDates" field
+	 */
+	public String getC_QAAuditDates() {
+		return getField(C___QAAUDIT_DATES);
+	}
+	
+	/**
+	 * Sets the value stored on the {@link #C___QAAUDIT_DATES} field via {@link #setField(String, Object)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_QAAuditDates<br/>
+	 * <br/>
+	 * <b>Display Name</b>: QA Audit Dates<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @param value The value to set on the "C_QAAuditDates" field
+	 */
+	public void setC_QAAuditDates(String value) {
+		setField(C___QAAUDIT_DATES, value);
 	}
 	
 	/**
@@ -338,6 +425,36 @@ public class C_PKReportModel extends AbstractRecordModelWrapper {
 	 */
 	public void setC_Status(String value) {
 		setField(C___STATUS, value);
+	}
+	
+	/**
+	 * Retrieves the value stored on the {@link #C___SUMMARY_OF_CHANGES} field via {@link #getField(String)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_SummaryOfChanges<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Summary Of Changes<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @return the value stored on the "C_SummaryOfChanges" field
+	 */
+	public String getC_SummaryOfChanges() {
+		return getField(C___SUMMARY_OF_CHANGES);
+	}
+	
+	/**
+	 * Sets the value stored on the {@link #C___SUMMARY_OF_CHANGES} field via {@link #setField(String, Object)}<br/>
+	 * <br/>
+	 * <b>Data Field Name</b>: C_SummaryOfChanges<br/>
+	 * <br/>
+	 * <b>Display Name</b>: Summary Of Changes<br/>
+	 * <br/>
+	 * <b>Description</b>: No Description
+	 * 
+	 * @param value The value to set on the "C_SummaryOfChanges" field
+	 */
+	public void setC_SummaryOfChanges(String value) {
+		setField(C___SUMMARY_OF_CHANGES, value);
 	}
 	
 	/**
