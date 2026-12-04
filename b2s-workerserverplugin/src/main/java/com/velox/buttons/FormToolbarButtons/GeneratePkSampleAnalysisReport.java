@@ -162,7 +162,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     /** 3.2 acceptance criteria lines for the Calibration Curve – Quantitative Range and Quality Controls rows. */
     private static final String RPT_STD_ACCEPTANCE_CRITERIA = "STD_ACCEPTANCE_CRITERIA";
     private static final String RPT_QC_ACCEPTANCE_CRITERIA = "QC_ACCEPTANCE_CRITERIA";
-    /** A Standard or QC whose DataRecordName contains this text is the LLOQ / ULOQ level. */
+    /** A Standard or QC whose DataRecordName contains this text (case ignored) is the LLOQ / ULOQ level. */
     private static final String LLOQ_MARKER = "LLOQ";
     private static final String ULOQ_MARKER = "ULOQ";
     /** 3.2 Regression Software default; the PI edits it in the preview for current studies (Rob, 18 Nov). */
@@ -285,7 +285,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         Map<String, String> tablesToReplace = new LinkedHashMap<>();
         Map<String, String> rowsToAdd = new LinkedHashMap<>();
         Map<String, String> footnoteTerms = new LinkedHashMap<>();
-        buildControlTables(assay, runData, analyteName, tablesToReplace, rptValues);
+        buildControlTables(assay, analyte, runData, analyteName, tablesToReplace, rptValues);
         buildSampleTableRows(runData, assay, analyte, rowsToAdd, footnoteTerms, rptValues);
         Map<String, List<String>> repeatedRows = new LinkedHashMap<>();
         buildMethodsValues(assay, runData, rptValues, repeatedRows);
@@ -593,8 +593,8 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
      * Loads the Standard and QC parents of the control results used (2 calls).
      * Missing records leave blank cells. Nothing here stops the report.
      */
-    private void buildControlTables(SBA_MasterAssayModel assay, RunData runData, String analyteName,
-            Map<String, String> tablesToReplace, Map<String, String> rptValues) throws Throwable {
+    private void buildControlTables(SBA_MasterAssayModel assay, SBA_AssayAnalyteModel analyte, RunData runData,
+            String analyteName, Map<String, String> tablesToReplace, Map<String, String> rptValues) throws Throwable {
         // Accepted plates (SBA_AcceptOrReject = Accept) and the control results for this analyte with the same Plate ID on the same run.
         Map<String, List<SBA_AssayRunControlResultModel>> controlsByPlate = new LinkedHashMap<>();
         List<SBA_AssayRunControlResultModel> controls = new ArrayList<>();
@@ -679,7 +679,18 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         // B2S1-260 Sections 3.2, 3.4 and 3.5: method-level nominals (Rob, 3 Dec)
         Map<String, Double> standardNominals = methodNominals(CONTROL_TYPE_STANDARD, standards, statsByLevel);
         Map<String, Double> qcNominals = methodNominals(CONTROL_TYPE_QC, qcs, statsByLevel);
-        List<Double> standardValues = new ArrayList<>(standardNominals.values());
+        // 3.4 working range: leave out zero blanks and anchor points (Rob, 4 Dec). Until the 26.10 anchor flag exists,
+        // anchors are the standards outside the Analyte's LLOQ–ULOQ range.
+        Double analyteLloq = analyte == null ? null : analyte.getSBA_LLOQ();
+        Double analyteUloq = analyte == null ? null : analyte.getSBA_ULOQ();
+        List<Double> standardValues = new ArrayList<>();
+        for (Double nominal : standardNominals.values()) {
+            if (nominal > 0
+                    && (analyteLloq == null || nominal >= analyteLloq)
+                    && (analyteUloq == null || nominal <= analyteUloq)) {
+                standardValues.add(nominal);
+            }
+        }
         rptValues.put(RPT_STD_LOWEST, standardValues.isEmpty() ? "" : displayValue("", standardValues.get(0)));
         rptValues.put(RPT_STD_HIGHEST,
                 standardValues.isEmpty() ? "" : displayValue("", standardValues.get(standardValues.size() - 1)));
@@ -705,6 +716,28 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
                 SBA_MasterAssayQCModel.SBA___CVPERCENT_LIMIT, SBA_MasterAssayQCModel.SBA___FLAG_PCT_DIFF,
                 SBA_MasterAssayQCModel.DATA_RECORD_NAME, assay.getSBA_CVOfQC(),
                 "LLOQ", "ULOQ", "LLOQ and ULOQ"));
+        // A QC set with no LLOQ / ULOQ level by name falls back to the general limits; log it so it isn't silent (Rob, 4 Dec)
+        logMissingEndLevels(assay, qcParents.values(), SBA_MasterAssayQCModel.DATA_RECORD_NAME);
+    }
+
+    /** Logs when none of the QC levels' names contain LLOQ, or none contain ULOQ (case ignored). */
+    private void logMissingEndLevels(SBA_MasterAssayModel assay, java.util.Collection<RecordModel> qcLevels,
+            String nameField) {
+        if (qcLevels.isEmpty()) {
+            return;
+        }
+        boolean hasLloq = false;
+        boolean hasUloq = false;
+        for (RecordModel level : qcLevels) {
+            String name = StringUtils.defaultString((String) level.getField(nameField));
+            hasLloq |= StringUtils.containsIgnoreCase(name, LLOQ_MARKER);
+            hasUloq |= StringUtils.containsIgnoreCase(name, ULOQ_MARKER);
+        }
+        if (!hasLloq || !hasUloq) {
+            logInfo("PK report: Master Assay " + assay.getRecordId() + " has no QC level named "
+                    + (!hasLloq && !hasUloq ? "LLOQ or ULOQ" : !hasLloq ? "LLOQ" : "ULOQ")
+                    + "; its acceptance limits are reported with the other QC levels.");
+        }
     }
 
     /** One level's acceptance limits. Either can be null (not set). */
@@ -726,9 +759,9 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
             Double cv = toDouble(level.getField(cvField));
             AcceptanceLimits limits = new AcceptanceLimits(toDouble(level.getField(biasField)), cv != null ? cv : cvFallback);
             String name = StringUtils.defaultString((String) level.getField(nameField));
-            if (name.contains(LLOQ_MARKER)) {
+            if (StringUtils.containsIgnoreCase(name, LLOQ_MARKER)) {
                 lloq.add(limits);
-            } else if (name.contains(ULOQ_MARKER)) {
+            } else if (StringUtils.containsIgnoreCase(name, ULOQ_MARKER)) {
                 uloq.add(limits);
             } else {
                 other.add(limits);
