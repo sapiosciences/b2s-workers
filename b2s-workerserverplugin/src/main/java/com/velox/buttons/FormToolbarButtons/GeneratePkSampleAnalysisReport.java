@@ -17,22 +17,24 @@ import com.velox.api.clientcallback.DataRecordSelectionCriteria;
 import com.velox.api.clientcallback.ReadFileDialogCriteria;
 import com.velox.api.datatype.DataTypeDefinition;
 import com.velox.api.datatype.TemporaryDataType;
+import com.velox.api.datatype.fielddefinition.VeloxFieldDefinition;
 import com.velox.api.exception.recoverability.serverexception.UserRequestedCancelServerException;
 import com.velox.api.plugin.PluginResult;
 import com.velox.api.plugin.invocation.context.FormToolbarContext;
 import com.velox.api.plugin.invocation.context.OnFormToolbarContext;
 import com.velox.api.servermanager.DataTypeManager;
-import com.velox.api.servermanager.PickListManager;
 import com.velox.api.reportbuilder.entries.RbEntry;
 import com.velox.api.reportbuilder.entries.RbStaticTextEntry;
 import com.velox.api.reportbuilder.shared.RbInterfaceContext;
 import com.velox.api.reportbuilder.shared.RbInterfaceCriteria;
 import com.velox.api.reportbuilder.shared.RbInterfaceResponse;
 import com.velox.api.reportbuilder.shared.RbTemplate;
-import com.velox.api.util.ShowListDialogCriteria;
 import com.velox.managers.MasterAssayRunApprovalHelper;
+import com.velox.managers.PKReportConfigHelper;
 import com.velox.recordmodels.C_InterAssayLevelResultModel;
 import com.velox.recordmodels.C_PKReportModel;
+import com.velox.recordmodels.C_PKReportSignerConfigModel;
+import com.velox.recordmodels.C_PKReportStudyTypeConfigModel;
 import com.velox.recordmodels.C_SponsorAddressModel;
 import com.velox.recordmodels.C_SponsorContactModel;
 import com.velox.recordmodels.DirectoryModel;
@@ -50,6 +52,7 @@ import com.velox.recordmodels.RequestModel;
 import com.velox.recordmodels.SampleReceiptModel;
 import com.velox.recordmodels.StudyModel;
 import com.velox.sapio.commons.exemplar.definition.datatype.DataTypeHelper;
+import com.velox.sapio.commons.exemplar.definition.form.FormBuilder;
 import com.velox.sapio.commons.exemplar.plugin.veloxplugin.DefaultFormToolbarPlugin;
 import com.velox.sapio.commons.exemplar.recordmodel.attachment.AttachmentData;
 import com.velox.sapio.commons.exemplar.recordmodel.record.RecordModel;
@@ -90,17 +93,21 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
 
     private static final String TEMPLATE_NAME = "B2S_PK_SampleAnalysisReport";
 
-    /** Pick list holding the management signatories the user chooses from before the report is filled. */
-    private static final String MANAGEMENT_SIGNATORY_PICKLIST = "Management Signatory";
+    /** C_PKReport C_Status values (B2S1-136). */
+    private static final String STATUS_DRAFT = "Draft";
+    private static final String STATUS_RELEASED = "Released";
+
+    /** Report details prompt fields (B2S1-136 section 3, step 1). Temporary form only; saved on C_PKReport. */
+    private static final String DETAIL_REPORT_NUMBER = "ReportNumber";
+    private static final String DETAIL_REPORT_DATE = "ReportDate";
+    private static final String DETAIL_SUMMARY_OF_CHANGES = "SummaryOfChanges";
+    private static final String DETAIL_QA_AUDIT_DATES = "QAAuditDates";
 
     /** Appendices the user uploads before the report is filled, in report order (B2S1-136). */
     private static final List<String> APPENDIX_LABELS = List.of(
             "Appendix 1: Test Method",
             "Appendix 2: Sample Analysis Plan",
             "Appendix 3: Validation Report");
-
-    /** Pick list of the Study Type values that count as GLP (B2S1-258). */
-    private static final String GLP_STUDY_TYPES_PICKLIST = "Report \u2013 GLP Study Types";
 
     /** C_BlindingStatus value that prints the unblinded wording (B2S1-258). */
     private static final String UNBLINDED = "Unblinded";
@@ -113,6 +120,13 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     private static final String RPT_GLP_TEST_FACILITY_BLOCK = "GLP_TEST_FACILITY_BLOCK";
     private static final String RPT_SITE_LABEL = "SITE_LABEL";
     private static final String RPT_GLP_FROM_TEST_FACILITY = "GLP_FROM_TEST_FACILITY";
+    /** B2S1-136 [[RPT][NAME]] placeholders: report details, generated signature section and status banner. */
+    private static final String RPT_REPORT_NUMBER = "REPORT_NUMBER";
+    private static final String RPT_REPORT_DATE = "REPORT_DATE";
+    private static final String RPT_QA_AUDIT_DATES = "QA_AUDIT_DATES";
+    private static final String RPT_SIGNATURE_BLOCKS = "SIGNATURE_BLOCKS";
+    private static final String RPT_STATUS_BANNER = "STATUS_BANNER";
+    private static final String DRAFT_BANNER = "DRAFT";
 
     /** B2S1-265: control result parents and their level name fields (same as B2S1-222). */
     private static final String MASTER_ASSAY_STANDARD = SBA_MasterAssayStandardModel.DATA_TYPE_NAME;
@@ -154,8 +168,6 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     private static final String RPT_EARLIEST_COLLECTION_DATE = "EARLIEST_COLLECTION_DATE";
     private static final String RPT_MAX_STORAGE_DAYS = "MAX_STORAGE_DAYS";
     private static final String RPT_BEBA_SUBJECT_TEXT = "BEBA_SUBJECT_TEXT";
-    /** Pick list of the Study Type values that count as BA/BE (B2S1-136). */
-    private static final String BEBA_STUDY_TYPES_PICKLIST = "Report \u2013 BE/BA Study Types";
     /** B2S1-261 default until B2S settle the storage deviation scope; the PI edits it (Rob, 3 Dec). */
     private static final String DEFAULT_STORAGE_DEVIATIONS_TEXT =
             "No storage deviations occurred between first sample receipt and last analysis.";
@@ -253,8 +265,21 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         if (assay == null) {
             return new PluginResult(false);
         }
-        String managementSignatory = selectManagementSignatory();
-        if (managementSignatory == null) {
+        // GLP / BE-BA wording and the signing steps come from PK Report Study Type Config (B2S1-136)
+        PKReportConfigHelper configHelper = new PKReportConfigHelper(exemplarContext, dataRecordManager);
+        C_PKReportStudyTypeConfigModel studyTypeConfig = configHelper.categoryFor(study.getStudyType());
+        if (studyTypeConfig == null) {
+            clientCallback.displayError(PKReportConfigHelper.notSetUpMessage(study.getStudyType()));
+            return new PluginResult(false);
+        }
+        boolean glp = PKReportConfigHelper.SOP_CATEGORY_GLP.equals(studyTypeConfig.getC_SOPCategory());
+        boolean beBa = Boolean.TRUE.equals(studyTypeConfig.getC_IsBEBA());
+        List<C_PKReportSignerConfigModel> signingSteps = configHelper.signingSteps(studyTypeConfig.getC_SOPCategory());
+
+        relationshipMan.loadPath(List.of(study), RelationshipPath.child(C_PKReportModel.class));
+        C_PKReportModel lastReleased = lastReleasedReport(study, assay.getRecordId());
+        ReportDetails details = promptReportDetails(lastReleased == null ? null : lastReleased.getC_ReportNumber());
+        if (details == null) {
             return new PluginResult(false);
         }
         List<Appendix> appendices = uploadAppendices();
@@ -266,7 +291,6 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
                 .parent(DirectoryModel.class).child(C_SponsorAddressModel.class));
         relationshipMan.loadPath(List.of(study), RelationshipPath.parent(ProjectModel.class)
                 .child(C_SponsorContactModel.class));
-        relationshipMan.loadPath(List.of(study), RelationshipPath.child(C_PKReportModel.class));
         ProjectModel project = study.get(Parent.ofType(ProjectModel.class));
         DirectoryModel directory = project == null ? null : project.get(Parent.ofType(DirectoryModel.class));
         C_SponsorAddressModel address = directory == null ? null : firstChild(directory, C_SponsorAddressModel.class);
@@ -277,13 +301,16 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
             clientCallback.displayError("Report template \"" + TEMPLATE_NAME + "\" was not found.");
             return new PluginResult(false);
         }
-        Boolean glp = isGlpStudy(study);
-        if (glp == null) {
-            return new PluginResult(false);
-        }
         // [[RPT][NAME]] values are inserted as HTML, so plain text is escaped here.
         Map<String, String> rptValues = new HashMap<>();
-        rptValues.put(RPT_MANAGEMENT_NAME, escapeHtml(managementSignatory));
+        // Signers are chosen at Route for Signature, so there is no management signatory at Generate (B2S1-136)
+        rptValues.put(RPT_MANAGEMENT_NAME, "");
+        rptValues.put(RPT_REPORT_NUMBER, escapeHtml(details.reportNumber()));
+        rptValues.put(RPT_REPORT_DATE, details.reportDate() == null ? ""
+                : REPORT_DATE.format(Instant.ofEpochMilli(details.reportDate()).atZone(ZoneId.systemDefault())));
+        rptValues.put(RPT_QA_AUDIT_DATES, multiLineHtml(details.qaAuditDates()));
+        rptValues.put(RPT_SIGNATURE_BLOCKS, signatureBlocks(signingSteps));
+        rptValues.put(RPT_STATUS_BANNER, DRAFT_BANNER);
         boolean unblinded = UNBLINDED.equals(study.getC_BlindingStatus());
         rptValues.put(RPT_UNBLINDED_LINE, unblinded ? "DATA IS UNBLINDED" : "");
         rptValues.put(RPT_UNBLINDED_FOOTER, unblinded ? "CONFIDENTIAL - UNBLINDED" : "CONFIDENTIAL");
@@ -305,7 +332,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         buildSampleTableRows(runData, assay, analyte, rowsToAdd, footnoteTerms, rptValues);
         Map<String, List<String>> repeatedRows = new LinkedHashMap<>();
         buildMethodsValues(assay, runData, rptValues, repeatedRows);
-        buildReceiptValues(study, assay, runData, rptValues);
+        buildReceiptValues(study, assay, runData, beBa, rptValues);
         applyTables(template, tablesToReplace, rowsToAdd, footnoteTerms, repeatedRows);
         fillTemplate(template, study, project, directory, address, contact, assay, analyte, rptValues);
 
@@ -339,7 +366,8 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
                 .isTemplateCreatedSectionsRemovable(true)
                 .isSectionsAddable(true)
                 .isPagesAddable(true)
-                .isDisableDownloadPdfButton(false)
+                // Download stays disabled until the report is Released (B2S1-136 section 4, item 6)
+                .isDisableDownloadPdfButton(true)
                 .build();
         RbInterfaceCriteria criteria = RbInterfaceCriteria.builder().rbInterfaceContext(report).build();
         RbInterfaceResponse response;
@@ -365,11 +393,15 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
             return new PluginResult(false);
         }
 
-        int version = nextReportVersion(study, assay.getRecordId());
         C_PKReportModel pkReport = study.add(Child.ofType(C_PKReportModel.class));
         pkReport.setC_Assay(assay.getRecordId());
-        pkReport.setC_ReportVersion(version);
-        pkReport.setC_ManagementSignatory(managementSignatory);
+        pkReport.setC_ReportVersion(lastReleased == null || lastReleased.getC_ReportVersion() == null
+                ? 1 : lastReleased.getC_ReportVersion() + 1);
+        pkReport.setC_Status(STATUS_DRAFT);
+        pkReport.setC_ReportNumber(details.reportNumber());
+        pkReport.setC_ReportDate(details.reportDate());
+        pkReport.setC_SummaryOfChanges(details.summaryOfChanges());
+        pkReport.setC_QAAuditDates(details.qaAuditDates());
         pkReport.setFilePath(StringUtils.defaultIfBlank(study.getDataRecordName(), "Study") + "_PK_Report.pdf");
         pkReport.set(AttachmentData.bytes(reportWithAppendices));
         recMan.storeAndCommit("Generate PK Report");
@@ -377,70 +409,104 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     }
 
     /**
-     * The next version for this Study and Master Assay. Existing reports for other assays do not count.
-     * A blank version still counts as an existing report so the next number moves forward.
+     * The Released C_PKReport with the highest version for this Study and Master Assay, or null.
+     * A new report is that version + 1 (or 1), and its Report Number is prefilled from it (B2S1-136).
      */
-    private static int nextReportVersion(StudyModel study, Long assayRecordId) {
-        int existing = 0;
-        int highest = 0;
+    private static C_PKReportModel lastReleasedReport(StudyModel study, Long assayRecordId) {
+        C_PKReportModel latest = null;
         for (C_PKReportModel report : study.get(Children.ofType(C_PKReportModel.class))) {
-            if (assayRecordId == null || !assayRecordId.equals(report.getC_Assay())) {
+            if (assayRecordId == null || !assayRecordId.equals(report.getC_Assay())
+                    || !STATUS_RELEASED.equals(report.getC_Status()) || report.getC_ReportVersion() == null) {
                 continue;
             }
-            existing++;
-            if (report.getC_ReportVersion() != null && report.getC_ReportVersion() > highest) {
-                highest = report.getC_ReportVersion();
+            if (latest == null || report.getC_ReportVersion() > latest.getC_ReportVersion()) {
+                latest = report;
             }
         }
-        return Math.max(existing, highest) + 1;
+        return latest;
+    }
+
+    /** The values entered in the report details prompt. */
+    private record ReportDetails(String reportNumber, Long reportDate, String summaryOfChanges, String qaAuditDates) {
     }
 
     /**
-     * Shows the entries of the Management Signatory pick list and returns the one the user picks.
-     * A missing or empty pick list, or a cancelled dialog, returns null.
+     * B2S1-136 section 3, step 1: Report Number, Report Date (default today), Summary of Changes (optional)
+     * and QA Audit Dates, asked before the report is rendered. Cancel returns null.
      */
-    private String selectManagementSignatory() throws Throwable {
-        PickListManager pickListManager = dataMgmtServer.getPickListManager(user);
-        var config = pickListManager.getPickListConfig(MANAGEMENT_SIGNATORY_PICKLIST);
-        List<String> signatories = config == null ? null : config.getEntryList();
-        if (signatories == null || signatories.isEmpty()) {
-            clientCallback.displayError("The \"" + MANAGEMENT_SIGNATORY_PICKLIST
-                    + "\" pick list is missing or empty, so the report cannot be filled in.");
-            return null;
-        }
-        List<String> selection;
+    private ReportDetails promptReportDetails(String reportNumberPrefill) throws Throwable {
+        FormBuilder formBuilder = new FormBuilder();
+        formBuilder.addField(VeloxFieldDefinition.stringFieldBuilder()
+                .dataFieldName(DETAIL_REPORT_NUMBER)
+                .displayName("Report Number")
+                .required(true)
+                .editable(true)
+                .defaultValue(reportNumberPrefill)
+                .build());
+        formBuilder.addField(VeloxFieldDefinition.dateFieldBuilder()
+                .dataFieldName(DETAIL_REPORT_DATE)
+                .displayName("Report Date")
+                .required(true)
+                .editable(true)
+                // The date builder takes its default as text; @today is the same default C_ReportDate uses
+                .defaultValue("@today")
+                .build());
+        formBuilder.addField(VeloxFieldDefinition.stringFieldBuilder()
+                .dataFieldName(DETAIL_SUMMARY_OF_CHANGES)
+                .displayName("Summary of Changes")
+                .required(false)
+                .editable(true)
+                .build());
+        formBuilder.addField(VeloxFieldDefinition.stringFieldBuilder()
+                .dataFieldName(DETAIL_QA_AUDIT_DATES)
+                .displayName("QA Audit Dates")
+                .required(false)
+                .editable(true)
+                .numLines(4)
+                .build());
+        Map<String, Object> entered;
         try {
-
-            ShowListDialogCriteria<String> criteria = ShowListDialogCriteria.<String>builder()
-                    .itemList(signatories)
-                    .multiSelect(false)
-                    .build();
-            selection = clientCallback.showListDialog("Select the Management Signatory for this report.",criteria, user);
-
+            entered = clientCallback.showFieldEntryDialog("Report Details",
+                    "Enter the details for this PK report.", formBuilder.getTemporaryDataType(), user);
         } catch (UserRequestedCancelServerException cancel) {
             return null;
         }
-        if (selection == null || selection.isEmpty() || StringUtils.isBlank(selection.get(0))) {
+        if (entered == null) {
             return null;
         }
-        return selection.get(0);
+        Object rawDate = entered.get(DETAIL_REPORT_DATE);
+        return new ReportDetails(
+                trimmedOrNull(entered.get(DETAIL_REPORT_NUMBER)),
+                rawDate instanceof Number date ? date.longValue() : null,
+                trimmedOrNull(entered.get(DETAIL_SUMMARY_OF_CHANGES)),
+                trimmedOrNull(entered.get(DETAIL_QA_AUDIT_DATES)));
+    }
+
+    private static String trimmedOrNull(Object value) {
+        return value == null ? null : StringUtils.trimToNull(value.toString());
+    }
+
+    /** Escaped text with its line breaks kept as {@code <br>}. Blank gives an empty string. */
+    private static String multiLineHtml(String value) {
+        return escapeHtml(value).replace("\r\n", "\n").replace("\n", "<br>");
     }
 
     /**
-     * True when the Study's Study Type is on the Report \u2013 GLP Study Types pick list.
-     * A missing or empty pick list shows an error and returns null.
+     * B2S1-136 section 3, step 7: one block per signing step for the Study Type's SOP category, in Signature Order.
+     * Unsigned blocks print the role and a blank line. No steps gives an empty string.
      */
-    private Boolean isGlpStudy(StudyModel study) throws Throwable {
-        PickListManager pickListManager = dataMgmtServer.getPickListManager(user);
-        var config = pickListManager.getPickListConfig(GLP_STUDY_TYPES_PICKLIST);
-        List<String> glpStudyTypes = config == null ? null : config.getEntryList();
-        if (glpStudyTypes == null || glpStudyTypes.isEmpty()) {
-            clientCallback.displayError("The \"" + GLP_STUDY_TYPES_PICKLIST
-                    + "\" pick list is missing or empty, so the report cannot be filled in.");
-            return null;
+    private static String signatureBlocks(List<C_PKReportSignerConfigModel> steps) {
+        StringBuilder html = new StringBuilder();
+        for (C_PKReportSignerConfigModel step : steps) {
+            html.append("<table style=\"width:100%;border-collapse:collapse;table-layout:fixed;word-break:break-word;")
+                    .append("overflow-wrap:anywhere;margin:0 0 24pt 0;\"><tr>")
+                    .append("<td style=\"width:65%;border-top:1px solid #000;padding-top:2pt;\">")
+                    .append(escapeHtml(step.getC_SignerRole()))
+                    .append("</td><td style=\"width:5%;\"></td>")
+                    .append("<td style=\"width:30%;border-top:1px solid #000;padding-top:2pt;vertical-align:top;\">Date</td>")
+                    .append("</tr></table>");
         }
-        String studyType = study.getStudyType();
-        return studyType != null && glpStudyTypes.contains(studyType);
+        return html.toString();
     }
 
     /** The title page Test Facility block for GLP studies, as written in the spec. Line breaks in the field are kept. */
@@ -1318,7 +1384,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
      * "Damaged Container" (and any value not in the ticket's list) is not written into the sentence.
      * Last analysis date = latest SBA_DateCompleted on the Master Assay's runs.
      */
-    private void buildReceiptValues(StudyModel study, SBA_MasterAssayModel assay, RunData runData,
+    private void buildReceiptValues(StudyModel study, SBA_MasterAssayModel assay, RunData runData, boolean beBa,
             Map<String, String> rptValues) throws Throwable {
         relationshipMan.loadPath(List.of(study),
                 RelationshipPath.child(SampleModel.class).child(SampleReceiptModel.class));
@@ -1431,14 +1497,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         rptValues.put(RPT_MAX_STORAGE_DAYS, storageDays);
 
         // BA/BE studies point the reader to Table 1 for subject IDs (Rob, 3 Dec)
-        rptValues.put(RPT_BEBA_SUBJECT_TEXT, isBeBaStudy(study) ? BEBA_SUBJECT_TEXT : "");
-    }
-
-    /** True when the Study Type is on the Report – BE/BA Study Types pick list. A missing pick list is false. */
-    private boolean isBeBaStudy(StudyModel study) throws Throwable {
-        var config = dataMgmtServer.getPickListManager(user).getPickListConfig(BEBA_STUDY_TYPES_PICKLIST);
-        List<String> beBaTypes = config == null ? null : config.getEntryList();
-        return beBaTypes != null && study.getStudyType() != null && beBaTypes.contains(study.getStudyType());
+        rptValues.put(RPT_BEBA_SUBJECT_TEXT, beBa ? BEBA_SUBJECT_TEXT : "");
     }
 
     /** "a", "a and b", "a, b and c". */
