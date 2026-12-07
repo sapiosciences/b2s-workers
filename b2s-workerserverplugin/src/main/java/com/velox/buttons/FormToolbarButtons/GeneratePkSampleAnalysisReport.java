@@ -46,6 +46,8 @@ import com.velox.recordmodels.SBA_MasterAssayQCModel;
 import com.velox.recordmodels.SBA_MasterAssayRunModel;
 import com.velox.recordmodels.SBA_MasterAssayStandardModel;
 import com.velox.recordmodels.SampleModel;
+import com.velox.recordmodels.RequestModel;
+import com.velox.recordmodels.SampleReceiptModel;
 import com.velox.recordmodels.StudyModel;
 import com.velox.sapio.commons.exemplar.definition.datatype.DataTypeHelper;
 import com.velox.sapio.commons.exemplar.plugin.veloxplugin.DefaultFormToolbarPlugin;
@@ -141,6 +143,33 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
     private static final String RPT_REGRESSION_SOFTWARE = "REGRESSION_SOFTWARE";
     private static final String RPT_VALIDATION_REPORT_NUMBER = "VALIDATION_REPORT_NUMBER";
     private static final String RPT_INSTRUMENT = "INSTRUMENT";
+    /** B2S1-261 [[RPT][NAME]] placeholders in Section 4. */
+    private static final String RPT_SAMPLES_RECEIVED = "SAMPLES_RECEIVED";
+    private static final String RPT_RECEIPT_CONDITION_TEXT = "RECEIPT_CONDITION_TEXT";
+    private static final String RPT_LAST_ANALYSIS_DATE = "LAST_ANALYSIS_DATE";
+    private static final String RPT_SHIPMENT_COUNT = "SHIPMENT_COUNT";
+    private static final String RPT_STORAGE_CONDITION = "STORAGE_CONDITION";
+    private static final String RPT_STORAGE_LOCATION = "STORAGE_LOCATION";
+    private static final String RPT_STORAGE_DEVIATIONS_TEXT = "STORAGE_DEVIATIONS_TEXT";
+    private static final String RPT_EARLIEST_COLLECTION_DATE = "EARLIEST_COLLECTION_DATE";
+    private static final String RPT_MAX_STORAGE_DAYS = "MAX_STORAGE_DAYS";
+    private static final String RPT_BEBA_SUBJECT_TEXT = "BEBA_SUBJECT_TEXT";
+    /** Pick list of the Study Type values that count as BA/BE (B2S1-136). */
+    private static final String BEBA_STUDY_TYPES_PICKLIST = "Report \u2013 BE/BA Study Types";
+    /** B2S1-261 default until B2S settle the storage deviation scope; the PI edits it (Rob, 3 Dec). */
+    private static final String DEFAULT_STORAGE_DEVIATIONS_TEXT =
+            "No storage deviations occurred between first sample receipt and last analysis.";
+    private static final String BEBA_SUBJECT_TEXT = " Subject IDs are listed in Table 1.";
+    private static final String RECEIPT_DAMAGED_CONTAINER = "Damaged Container";
+    private static final long MILLIS_PER_DAY = 24L * 60 * 60 * 1000;
+    /** B2S1-261: Sample Receipt → C_ReceiptCondition value → wording in the receipt sentence, in this order. */
+    private static final Map<String, String> RECEIPT_CONDITION_WORDING = new LinkedHashMap<>();
+    static {
+        RECEIPT_CONDITION_WORDING.put("Dry Ice Present", "frozen on dry ice");
+        RECEIPT_CONDITION_WORDING.put("Frozen", "frozen");
+        RECEIPT_CONDITION_WORDING.put("Cold Pack/Wet Ice", "on wet ice");
+        RECEIPT_CONDITION_WORDING.put("Ambient", "at ambient temperature");
+    }
     private static final String RPT_MRD = "MRD";
     private static final String RPT_STD_LOWEST = "STD_LOWEST";
     private static final String RPT_STD_HIGHEST = "STD_HIGHEST";
@@ -276,6 +305,7 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
         buildSampleTableRows(runData, assay, analyte, rowsToAdd, footnoteTerms, rptValues);
         Map<String, List<String>> repeatedRows = new LinkedHashMap<>();
         buildMethodsValues(assay, runData, rptValues, repeatedRows);
+        buildReceiptValues(study, assay, runData, rptValues);
         applyTables(template, tablesToReplace, rowsToAdd, footnoteTerms, repeatedRows);
         fillTemplate(template, study, project, directory, address, contact, assay, analyte, rptValues);
 
@@ -1279,6 +1309,144 @@ public class GeneratePkSampleAnalysisReport extends DefaultFormToolbarPlugin {
             instrumentCells.add(escapeHtml(instrument));
         }
         repeatedRows.put(rptMacro(RPT_INSTRUMENT), instrumentCells);
+    }
+
+    /**
+     * B2S1-261 Section 4 values. One path load: Study → Sample → Sample Receipt.
+     * Samples received = Samples under the Study. Receipt condition = the distinct C_ReceiptCondition values,
+     * worded as in the ticket; with more than one, each is listed and the sentence refers to Table 1.
+     * "Damaged Container" (and any value not in the ticket's list) is not written into the sentence.
+     * Last analysis date = latest SBA_DateCompleted on the Master Assay's runs.
+     */
+    private void buildReceiptValues(StudyModel study, SBA_MasterAssayModel assay, RunData runData,
+            Map<String, String> rptValues) throws Throwable {
+        relationshipMan.loadPath(List.of(study),
+                RelationshipPath.child(SampleModel.class).child(SampleReceiptModel.class));
+        List<SampleModel> samples = new ArrayList<>(study.get(Children.ofType(SampleModel.class)));
+        rptValues.put(RPT_SAMPLES_RECEIVED, String.valueOf(samples.size()));
+
+        // Receipt conditions, shipments (distinct Received Dates, Rob 3 Dec) and the receipts the PI is warned about
+        Set<String> conditions = new HashSet<>();
+        Set<String> receivedDates = new LinkedHashSet<>();
+        List<SampleModel> receivedSamples = new ArrayList<>();
+        List<String> receiptWarnings = new ArrayList<>();
+        for (SampleModel sample : samples) {
+            List<SampleReceiptModel> receipts = new ArrayList<>(sample.get(Children.ofType(SampleReceiptModel.class)));
+            if (!receipts.isEmpty()) {
+                receivedSamples.add(sample);
+            }
+            for (SampleReceiptModel receipt : receipts) {
+                String condition = StringUtils.trimToNull(receipt.getC_ReceiptCondition());
+                if (condition != null) {
+                    conditions.add(condition);
+                }
+                String receivedOn = displayValue("Date", receipt.getReceivedDate());
+                if (!receivedOn.isEmpty()) {
+                    receivedDates.add(receivedOn);
+                }
+                boolean damaged = RECEIPT_DAMAGED_CONTAINER.equals(condition);
+                boolean excursion = Boolean.TRUE.equals(receipt.getC_TemperatureExcursion());
+                if (damaged || excursion) {
+                    receiptWarnings.add(StringUtils.defaultIfBlank(sample.getSampleId(), "(no Sample ID)")
+                            + (receivedOn.isEmpty() ? "" : ", received " + receivedOn) + ": "
+                            + (damaged && excursion ? "Damaged Container and Temperature Excursion"
+                                    : damaged ? "Damaged Container" : "Temperature Excursion"));
+                }
+            }
+        }
+        rptValues.put(RPT_SHIPMENT_COUNT, String.valueOf(receivedDates.size()));
+        // Popup at Generate, before the report renders; nothing is added to the report text (Rob, 3 Dec)
+        if (!receiptWarnings.isEmpty()) {
+            clientCallback.displayWarning("These sample receipts need a look before the report is written "
+                    + "(record them in 6.2 Deviations if needed):\n" + String.join("\n", receiptWarnings));
+        }
+        List<String> wording = new ArrayList<>();
+        for (Map.Entry<String, String> condition : RECEIPT_CONDITION_WORDING.entrySet()) {
+            if (conditions.contains(condition.getKey())) {
+                wording.add(condition.getValue());
+            }
+        }
+        String receiptText = joinWithAnd(wording);
+        if (wording.size() > 1) {
+            receiptText += " (see Table 1: Study Samples)";
+        }
+        rptValues.put(RPT_RECEIPT_CONDITION_TEXT, receiptText);
+
+        Long lastAnalysis = null;
+        for (SBA_MasterAssayRunModel run : runData.runs()) {
+            Long completed = run.getSBA_DateCompleted();
+            if (completed != null && (lastAnalysis == null || completed > lastAnalysis)) {
+                lastAnalysis = completed;
+            }
+        }
+        rptValues.put(RPT_LAST_ANALYSIS_DATE, displayValue("Date", lastAnalysis));
+
+        // Storage condition: the Submission Requests' Storage Temp; location: the received samples' storage unit (Rob, 3 Dec)
+        if (!samples.isEmpty()) {
+            relationshipMan.loadParents(samples, RequestModel.class);
+        }
+        Set<String> storageTemps = new LinkedHashSet<>();
+        for (SampleModel sample : samples) {
+            RequestModel request = sample.get(Parent.ofType(RequestModel.class));
+            if (request != null && request.getC_StorageTemp() != null) {
+                storageTemps.add(displayValue("", request.getC_StorageTemp()) + "&deg;C");
+            }
+        }
+        rptValues.put(RPT_STORAGE_CONDITION, joinWithAnd(new ArrayList<>(storageTemps)));
+        Set<String> storageLocations = new LinkedHashSet<>();
+        for (SampleModel sample : receivedSamples) {
+            if (StringUtils.isNotBlank(sample.getStorageUnitPath())) {
+                storageLocations.add(escapeHtml(sample.getStorageUnitPath().trim()));
+            }
+        }
+        rptValues.put(RPT_STORAGE_LOCATION, joinWithAnd(new ArrayList<>(storageLocations)));
+        rptValues.put(RPT_STORAGE_DEVIATIONS_TEXT, DEFAULT_STORAGE_DEVIATIONS_TEXT);
+
+        // Stability sentence: earliest Sample.CollectionDate; max storage = longest (last analysis - collection).
+        // Over the Assay's C_LTSDays it is flagged in the preview for the writer to rewrite (Rob, 3 Dec).
+        Long earliestCollection = null;
+        Long maxStorageDays = null;
+        for (SampleModel sample : samples) {
+            Long collected = sample.getCollectionDate();
+            if (collected == null || collected <= 0) {
+                continue;
+            }
+            if (earliestCollection == null || collected < earliestCollection) {
+                earliestCollection = collected;
+            }
+            if (lastAnalysis != null) {
+                long days = (lastAnalysis - collected) / MILLIS_PER_DAY;
+                if (maxStorageDays == null || days > maxStorageDays) {
+                    maxStorageDays = days;
+                }
+            }
+        }
+        rptValues.put(RPT_EARLIEST_COLLECTION_DATE, displayValue("Date", earliestCollection));
+        Integer ltsDays = assay.getC_LTSDays();
+        String storageDays = maxStorageDays == null ? "" : String.valueOf(maxStorageDays);
+        if (maxStorageDays != null && ltsDays != null && maxStorageDays > ltsDays) {
+            storageDays = "<span style=\"color:#C00000;font-weight:bold;\">" + storageDays
+                    + " (exceeds the " + ltsDays + "-day LTS)</span>";
+        }
+        rptValues.put(RPT_MAX_STORAGE_DAYS, storageDays);
+
+        // BA/BE studies point the reader to Table 1 for subject IDs (Rob, 3 Dec)
+        rptValues.put(RPT_BEBA_SUBJECT_TEXT, isBeBaStudy(study) ? BEBA_SUBJECT_TEXT : "");
+    }
+
+    /** True when the Study Type is on the Report – BE/BA Study Types pick list. A missing pick list is false. */
+    private boolean isBeBaStudy(StudyModel study) throws Throwable {
+        var config = dataMgmtServer.getPickListManager(user).getPickListConfig(BEBA_STUDY_TYPES_PICKLIST);
+        List<String> beBaTypes = config == null ? null : config.getEntryList();
+        return beBaTypes != null && study.getStudyType() != null && beBaTypes.contains(study.getStudyType());
+    }
+
+    /** "a", "a and b", "a, b and c". */
+    private static String joinWithAnd(List<String> items) {
+        if (items.size() <= 1) {
+            return items.isEmpty() ? "" : items.get(0);
+        }
+        return String.join(", ", items.subList(0, items.size() - 1)) + " and " + items.get(items.size() - 1);
     }
 
     private static String rptMacro(String name) {
