@@ -28,6 +28,8 @@ import com.velox.api.reportbuilder.shared.RbInterfaceCriteria;
 import com.velox.api.reportbuilder.shared.RbInterfaceResponse;
 import com.velox.api.reportbuilder.shared.RbTemplate;
 import com.velox.api.user.User;
+import com.velox.api.user.UserInfo;
+import com.velox.api.user.VeloxUserManager;
 import com.velox.api.util.ClientCallbackOperations;
 import com.velox.recordmodels.C_InterAssayLevelResultModel;
 import com.velox.recordmodels.C_PKReportModel;
@@ -46,6 +48,9 @@ import com.velox.recordmodels.SBA_MasterAssayQCModel;
 import com.velox.recordmodels.SBA_MasterAssayRunModel;
 import com.velox.recordmodels.SBA_MasterAssayStandardModel;
 import com.velox.recordmodels.SampleModel;
+import com.velox.recordmodels.LinearRegressionParameterModel;
+import com.velox.recordmodels.LogisticRegressionParameterModel;
+import com.velox.recordmodels.QuadraticRegressionParameterModel;
 import com.velox.recordmodels.RequestModel;
 import com.velox.recordmodels.SampleReceiptModel;
 import com.velox.recordmodels.StudyModel;
@@ -73,6 +78,7 @@ import java.io.File;
 import java.io.IOException;
 import java.rmi.RemoteException;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
@@ -85,6 +91,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -150,13 +157,26 @@ public class PKSampleAnalysisReportGenerator {
     private static final String ASSAY_RUN_TYPE_ANALYSIS = "Analysis";
     private static final String RUN_RESULT_REJECT = "Reject";
     /** Caption text used to find each generated table in the template. */
+    private static final String TABLE_1_CAPTION = "Table 1:";
+    private static final String TABLE_2_CAPTION = "Table 2:";
     private static final String TABLE_3_CAPTION = "Table 3:";
+    private static final String TABLE_4_CAPTION = "Table 4:";
     private static final String TABLE_5_CAPTION = "Table 5:";
     private static final String TABLE_6_CAPTION = "Table 6:";
     private static final String TABLE_7_CAPTION = "Table 7:";
     private static final String TABLE_8_CAPTION = "Table 8:";
-    /** Data record rows go before the template row holding this text (Table 8's summary rows). */
-    private static final String SUMMARY_ROW_MARKER = "Samples Passing";
+    /** Data record rows go before the first template row holding one of these (Table 8's and Table 1's summary rows). */
+    private static final List<String> SUMMARY_ROW_MARKERS = List.of("Samples Passing", "Total number of samples received");
+    /** B2S1-264 Table 1 summary row placeholders. */
+    private static final String RPT_PRIMARY_RECEIVED = "PRIMARY_RECEIVED";
+    private static final String RPT_BACKUP_RECEIVED = "BACKUP_RECEIVED";
+    private static final String RPT_PRIMARY_ANALYZED = "PRIMARY_ANALYZED";
+    private static final String RPT_BACKUP_ANALYZED = "BACKUP_ANALYZED";
+    /** Sample C_AnalysisSampleType: "Primary" counts as Primary; any value starting "Backup" counts as Backup (B2S1-264). */
+    private static final String ANALYSIS_SAMPLE_TYPE_PRIMARY = "Primary";
+    private static final String ANALYSIS_SAMPLE_TYPE_BACKUP_PREFIX = "Backup";
+    /** Table 4 R² for logistic (4-PL / 5-PL) fits (Sherri, 21 Oct). */
+    private static final String NOT_APPLICABLE = "N/A";
     /** C_ReanalysisReason value that marks an ISR result (B2S1-267). */
     private static final String REANALYSIS_REASON_ISR = "ISR";
     /** [[RPT][NAME]] placeholders in the Table 8 summary rows. */
@@ -339,7 +359,11 @@ public class PKSampleAnalysisReportGenerator {
         buildSampleTableRows(runData, assay, analyte, rowsToAdd, footnoteTerms, rptValues);
         Map<String, List<String>> repeatedRows = new LinkedHashMap<>();
         buildMethodsValues(assay, runData, rptValues, repeatedRows);
-        buildReceiptValues(study, assay, runData, beBa, rptValues);
+        // B2S1-264 build note 5: Section 4 and Table 1 read the same Study samples, loaded once
+        List<SampleModel> studySamples = loadStudySamples(study);
+        buildReceiptValues(studySamples, assay, runData, beBa, rptValues);
+        buildStudySamplesRows(studySamples, runData, rowsToAdd, rptValues);
+        buildRunTables(assay, runData, beBa, tablesToReplace, rowsToAdd);
         applyTables(template, tablesToReplace, rowsToAdd, footnoteTerms, repeatedRows);
         fillTemplate(template, study, project, directory, address, contact, assay, analyte, rptValues);
 
@@ -1385,17 +1409,14 @@ public class PKSampleAnalysisReportGenerator {
     }
 
     /**
-     * B2S1-261 Section 4 values. One path load: Study → Sample → Sample Receipt.
+     * B2S1-261 Section 4 values, from the Study samples loaded by loadStudySamples (no extra loads).
      * Samples received = Samples under the Study. Receipt condition = the distinct C_ReceiptCondition values,
      * worded as in the ticket; with more than one, each is listed and the sentence refers to Table 1.
      * "Damaged Container" (and any value not in the ticket's list) is not written into the sentence.
      * Last analysis date = latest SBA_DateCompleted on the Master Assay's runs.
      */
-    private void buildReceiptValues(StudyModel study, SBA_MasterAssayModel assay, RunData runData, boolean beBa,
-            Map<String, String> rptValues) throws Throwable {
-        relationshipMan.loadPath(List.of(study),
-                RelationshipPath.child(SampleModel.class).child(SampleReceiptModel.class));
-        List<SampleModel> samples = new ArrayList<>(study.get(Children.ofType(SampleModel.class)));
+    private void buildReceiptValues(List<SampleModel> samples, SBA_MasterAssayModel assay, RunData runData,
+            boolean beBa, Map<String, String> rptValues) throws Throwable {
         rptValues.put(RPT_SAMPLES_RECEIVED, String.valueOf(samples.size()));
 
         // Receipt conditions, shipments (distinct Received Dates, Rob 3 Dec) and the receipts the PI is warned about
@@ -1455,9 +1476,6 @@ public class PKSampleAnalysisReportGenerator {
         rptValues.put(RPT_LAST_ANALYSIS_DATE, displayValue("Date", lastAnalysis));
 
         // Storage condition: the Submission Requests' Storage Temp; location: the received samples' storage unit (Rob, 3 Dec)
-        if (!samples.isEmpty()) {
-            relationshipMan.loadParents(samples, RequestModel.class);
-        }
         Set<String> storageTemps = new LinkedHashSet<>();
         for (SampleModel sample : samples) {
             RequestModel request = sample.get(Parent.ofType(RequestModel.class));
@@ -1505,6 +1523,278 @@ public class PKSampleAnalysisReportGenerator {
 
         // BA/BE studies point the reader to Table 1 for subject IDs (Rob, 3 Dec)
         rptValues.put(RPT_BEBA_SUBJECT_TEXT, beBa ? BEBA_SUBJECT_TEXT : "");
+    }
+
+    /**
+     * The Study's direct Sample children, with their Sample Receipts and Submission Request parents (B2S1-264
+     * build note 5). Shared by Section 4 and Table 1. Never all descendants: below a Study they include aliquots,
+     * pools and samples from other Studies. Two loads: Study → Sample → Sample Receipt, and the Request parents.
+     */
+    private List<SampleModel> loadStudySamples(StudyModel study) throws Throwable {
+        relationshipMan.loadPath(List.of(study),
+                RelationshipPath.child(SampleModel.class).child(SampleReceiptModel.class));
+        List<SampleModel> samples = new ArrayList<>(study.get(Children.ofType(SampleModel.class)));
+        if (!samples.isEmpty()) {
+            relationshipMan.loadParents(samples, RequestModel.class);
+        }
+        return samples;
+    }
+
+    /** One Table 1 row: the receipt conditions on that Received Date and the samples counted under it. */
+    private record Shipment(Set<String> conditions, List<SampleModel> samples) {
+    }
+
+    /**
+     * B2S1-264 Table 1: one data record row per distinct Received Date, oldest first, added above the template's
+     * total rows. A sample with receipts on more than one date is counted once, under its earliest date.
+     * Primary / Backup come from Sample C_AnalysisSampleType; blank or other values are not counted.
+     * Analyzed = samples with a result on a run of this Assay that is not rejected (1 load: the results' Samples).
+     */
+    private void buildStudySamplesRows(List<SampleModel> samples, RunData runData, Map<String, String> rowsToAdd,
+            Map<String, String> rptValues) throws Throwable {
+        TreeMap<LocalDate, Shipment> shipments = new TreeMap<>();
+        for (SampleModel sample : samples) {
+            LocalDate earliest = null;
+            for (SampleReceiptModel receipt : sample.get(Children.ofType(SampleReceiptModel.class))) {
+                LocalDate receivedOn = toLocalDate(receipt.getReceivedDate());
+                if (receivedOn == null) {
+                    continue;
+                }
+                Shipment shipment = shipments.computeIfAbsent(receivedOn,
+                        ignored -> new Shipment(new TreeSet<>(), new ArrayList<>()));
+                String condition = StringUtils.trimToNull(receipt.getC_ReceiptCondition());
+                if (condition != null) {
+                    shipment.conditions().add(condition);
+                }
+                if (earliest == null || receivedOn.isBefore(earliest)) {
+                    earliest = receivedOn;
+                }
+            }
+            if (earliest != null) {
+                shipments.get(earliest).samples().add(sample);
+            }
+        }
+
+        List<SBA_AssayRunSampleResultModel> resultsOnKeptRuns = new ArrayList<>();
+        for (SBA_MasterAssayRunModel run : runData.runs()) {
+            if (!RUN_RESULT_REJECT.equals(run.getSBA_RunResult())) {
+                resultsOnKeptRuns.addAll(run.get(Children.ofType(SBA_AssayRunSampleResultModel.class)));
+            }
+        }
+        Set<Long> analyzedSampleIds = new HashSet<>();
+        if (!resultsOnKeptRuns.isEmpty()) {
+            relationshipMan.loadParents(resultsOnKeptRuns, SampleModel.class);
+            for (SBA_AssayRunSampleResultModel result : resultsOnKeptRuns) {
+                SampleModel sample = result.get(Parent.ofType(SampleModel.class));
+                if (sample != null) {
+                    analyzedSampleIds.add(sample.getRecordId());
+                }
+            }
+        }
+
+        // index 0 = Primary, 1 = Backup
+        int[] receivedTotals = new int[2];
+        int[] analyzedTotals = new int[2];
+        StringBuilder rows = new StringBuilder();
+        for (Map.Entry<LocalDate, Shipment> entry : shipments.entrySet()) {
+            Set<String> storageTemps = new TreeSet<>();
+            Set<String> storageLocations = new TreeSet<>();
+            int[] counts = new int[2];
+            for (SampleModel sample : entry.getValue().samples()) {
+                RequestModel request = sample.get(Parent.ofType(RequestModel.class));
+                if (request != null && request.getC_StorageTemp() != null) {
+                    storageTemps.add(displayValue("", request.getC_StorageTemp()) + "&deg;C");
+                }
+                if (StringUtils.isNotBlank(sample.getStorageUnitPath())) {
+                    storageLocations.add(escapeHtml(sample.getStorageUnitPath().trim()));
+                }
+                int column = sampleTypeColumn(sample.getC_AnalysisSampleType());
+                if (column < 0) {
+                    continue;
+                }
+                counts[column]++;
+                receivedTotals[column]++;
+                if (analyzedSampleIds.contains(sample.getRecordId())) {
+                    analyzedTotals[column]++;
+                }
+            }
+            appendBodyRow(rows, List.of(
+                    REPORT_DATE.format(entry.getKey()),
+                    escapeHtml(String.join(", ", entry.getValue().conditions())),
+                    String.join(", ", storageTemps),
+                    String.join(", ", storageLocations),
+                    String.valueOf(counts[0]),
+                    String.valueOf(counts[1])));
+        }
+        rowsToAdd.put(TABLE_1_CAPTION, rows.toString());
+        rptValues.put(RPT_PRIMARY_RECEIVED, String.valueOf(receivedTotals[0]));
+        rptValues.put(RPT_BACKUP_RECEIVED, String.valueOf(receivedTotals[1]));
+        rptValues.put(RPT_PRIMARY_ANALYZED, String.valueOf(analyzedTotals[0]));
+        rptValues.put(RPT_BACKUP_ANALYZED, String.valueOf(analyzedTotals[1]));
+    }
+
+    /** 0 for Primary, 1 for any Backup, -1 for blank or anything else (not counted). */
+    private static int sampleTypeColumn(String analysisSampleType) {
+        String type = StringUtils.trimToEmpty(analysisSampleType);
+        if (ANALYSIS_SAMPLE_TYPE_PRIMARY.equalsIgnoreCase(type)) {
+            return 0;
+        }
+        return StringUtils.startsWithIgnoreCase(type, ANALYSIS_SAMPLE_TYPE_BACKUP_PREFIX) ? 1 : -1;
+    }
+
+    /** The calendar day of a date field, or null when it is blank. */
+    private static LocalDate toLocalDate(Long millis) {
+        return millis == null || millis <= 0 ? null : Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalDate();
+    }
+
+    /** One plate (Assay Run Result) and the run it is on. */
+    private record RunPlate(SBA_MasterAssayRunModel run, SBA_AssayRunResultModel plate) {
+    }
+
+    /**
+     * B2S1-264 Tables 2 and 4 from the runs and plates loadRunData already loaded.
+     * Table 2: one row per plate on Analysis runs, accepted and rejected, generated as a whole table so the
+     * Plate Reader ID column is only there for BE/BA studies. Table 4: one row per accepted plate on counted runs
+     * (Analysis, not rejected; ISR included), added under the template headings. 3 loads: the plates'
+     * Logistic, Linear and Quadratic Regression Parameters.
+     */
+    private void buildRunTables(SBA_MasterAssayModel assay, RunData runData, boolean beBa,
+            Map<String, String> tablesToReplace, Map<String, String> rowsToAdd) throws Throwable {
+        List<RunPlate> plates = new ArrayList<>();
+        for (SBA_MasterAssayRunModel run : runData.runs()) {
+            if (!ASSAY_RUN_TYPE_ANALYSIS.equals(run.getSBA_AssayRunType())) {
+                continue;
+            }
+            for (SBA_AssayRunResultModel plate : run.get(Children.ofType(SBA_AssayRunResultModel.class))) {
+                plates.add(new RunPlate(run, plate));
+            }
+        }
+        // Date Completed, then Run ID, then Plate ID
+        plates.sort(Comparator.comparing((RunPlate p) -> p.run().getSBA_DateCompleted(),
+                        Comparator.nullsLast(Comparator.naturalOrder()))
+                .thenComparing(p -> StringUtils.defaultString(p.run().getSBA_RunId()))
+                .thenComparing(p -> StringUtils.defaultString(p.plate().getSBA_PlateId())));
+        tablesToReplace.put(TABLE_2_CAPTION, runSummaryTable(assay.getSBA_AssayDescription(), plates, beBa));
+
+        Set<SBA_MasterAssayRunModel> countedRuns = new HashSet<>(runData.countedRuns());
+        List<RunPlate> acceptedPlates = new ArrayList<>();
+        for (RunPlate runPlate : plates) {
+            if (countedRuns.contains(runPlate.run())
+                    && MasterAssayRunApprovalHelper.ACCEPT.equals(runPlate.plate().getSBA_AcceptOrReject())) {
+                acceptedPlates.add(runPlate);
+            }
+        }
+        if (acceptedPlates.isEmpty()) {
+            return;
+        }
+        List<SBA_AssayRunResultModel> plateRecords = new ArrayList<>();
+        for (RunPlate runPlate : acceptedPlates) {
+            plateRecords.add(runPlate.plate());
+        }
+        relationshipMan.loadChildren(plateRecords, LogisticRegressionParameterModel.class);
+        relationshipMan.loadChildren(plateRecords, LinearRegressionParameterModel.class);
+        relationshipMan.loadChildren(plateRecords, QuadraticRegressionParameterModel.class);
+        StringBuilder rows = new StringBuilder();
+        for (RunPlate runPlate : acceptedPlates) {
+            SBA_AssayRunResultModel plate = runPlate.plate();
+            LogisticRegressionParameterModel logistic = firstChild(plate, LogisticRegressionParameterModel.class);
+            LinearRegressionParameterModel linear = firstChild(plate, LinearRegressionParameterModel.class);
+            QuadraticRegressionParameterModel quadratic = firstChild(plate, QuadraticRegressionParameterModel.class);
+            // R² only for linear and quadratic fits; N/A for 4-PL / 5-PL (Sherri, 21 Oct)
+            Double rSquared = linear != null ? linear.getSBA_RSquared()
+                    : quadratic != null ? quadratic.getSBA_RSquared() : null;
+            appendBodyRow(rows, List.of(
+                    escapeHtml(runPlate.run().getSBA_RunId()),
+                    escapeHtml(plate.getSBA_PlateId()),
+                    logistic == null ? "" : displayValue("", logistic.getLogisticTop()),
+                    logistic == null ? "" : displayValue("", logistic.getLogisticSlope()),
+                    logistic == null ? "" : displayValue("", logistic.getLogisticICEC50()),
+                    logistic == null ? "" : displayValue("", logistic.getLogisticBottom()),
+                    // g is blank on a 4-PL fit
+                    logistic == null ? "" : displayValue("", logistic.getLogisticAsymmetry()),
+                    rSquared == null ? NOT_APPLICABLE : displayValue("", rSquared)));
+        }
+        rowsToAdd.put(TABLE_4_CAPTION, rows.toString());
+    }
+
+    /**
+     * Table 2 as a whole table, in the template's column order. Plate Reader ID (Assay Run SBA_Instrument) only for
+     * BE/BA studies. Status is Reject when the run's Run Result is Reject, otherwise the plate's Accept/Reject;
+     * Notes (Failure Reason; Manual Rejection Reason) only on rejected rows.
+     */
+    private String runSummaryTable(String assayDescription, List<RunPlate> plates, boolean beBa) throws Throwable {
+        List<String> headings = beBa
+                ? List.of("Assay Date", "Plate ID", "Run ID", "Analyst", "Assay Description", "Plate Reader ID",
+                        "Status (Accept/Reject)", "Notes")
+                : List.of("Assay Date", "Plate ID", "Run ID", "Analyst", "Assay Description",
+                        "Status (Accept/Reject)", "Notes");
+        List<String> widths = beBa
+                ? List.of("12%", "12%", "11%", "8%", "18%", "11%", "9%", "19%")
+                : List.of("13%", "14%", "12%", "9%", "23%", "9%", "20%");
+        StringBuilder html = new StringBuilder("<table style=\"width: 100%; ").append(TABLE_STYLE)
+                .append("\">\n<tbody>\n<tr>\n");
+        for (int i = 0; i < headings.size(); i++) {
+            html.append("<td style=\"width: ").append(widths.get(i)).append("; ").append(HEAD_CELL).append("\">")
+                    .append(headings.get(i)).append("</td>\n");
+        }
+        html.append("</tr>\n");
+        VeloxUserManager userManager = dataMgmtServer.getVeloxUserManager(user);
+        Map<String, String> initialsByUsername = new HashMap<>();
+        String description = escapeHtml(assayDescription);
+        for (RunPlate runPlate : plates) {
+            SBA_MasterAssayRunModel run = runPlate.run();
+            SBA_AssayRunResultModel plate = runPlate.plate();
+            String status = RUN_RESULT_REJECT.equals(run.getSBA_RunResult())
+                    ? RUN_RESULT_REJECT : StringUtils.defaultString(plate.getSBA_AcceptOrReject());
+            List<String> notes = new ArrayList<>();
+            if (RUN_RESULT_REJECT.equals(status)) {
+                if (StringUtils.isNotBlank(plate.getSBA_FailureReason())) {
+                    notes.add(plate.getSBA_FailureReason().trim());
+                }
+                if (StringUtils.isNotBlank(plate.getSBA_ManualRejectionReason())) {
+                    notes.add(plate.getSBA_ManualRejectionReason().trim());
+                }
+            }
+            List<String> cells = new ArrayList<>();
+            cells.add(displayValue("Date", run.getSBA_DateCompleted()));
+            cells.add(escapeHtml(plate.getSBA_PlateId()));
+            cells.add(escapeHtml(run.getSBA_RunId()));
+            cells.add(analystInitials(run.getSBA_CompletedBy(), userManager, initialsByUsername));
+            cells.add(description);
+            if (beBa) {
+                cells.add(escapeHtml(run.getSBA_Instrument()));
+            }
+            cells.add(escapeHtml(status));
+            cells.add(escapeHtml(String.join("; ", notes)));
+            appendBodyRow(html, cells);
+        }
+        return html.append("</tbody>\n</table>").toString();
+    }
+
+    /**
+     * Initials from the Completed By user's first and last name; the username when the name is blank.
+     * One user lookup per distinct analyst.
+     */
+    private String analystInitials(String username, VeloxUserManager userManager, Map<String, String> cache)
+            throws Throwable {
+        if (StringUtils.isBlank(username)) {
+            return "";
+        }
+        String key = username.trim();
+        String cached = cache.get(key);
+        if (cached != null) {
+            return cached;
+        }
+        UserInfo info = userManager.getUserInfo(user, key);
+        String initials = info == null ? "" : initial(info.getFirstName()) + initial(info.getLastName());
+        String value = escapeHtml(initials.isEmpty() ? key : initials);
+        cache.put(key, value);
+        return value;
+    }
+
+    private static String initial(String name) {
+        String trimmed = StringUtils.trimToEmpty(name);
+        return trimmed.isEmpty() ? "" : trimmed.substring(0, 1).toUpperCase();
     }
 
     /** "a", "a and b", "a, b and c". */
@@ -1565,9 +1855,15 @@ public class PKSampleAnalysisReportGenerator {
                 int tableEnd = bounds[1] - "</table>".length();
                 int tbodyEnd = html.lastIndexOf("</tbody>", tableEnd);
                 int insertAt = tbodyEnd > bounds[0] ? tbodyEnd : tableEnd;
-                // Tables with summary rows (Table 8) get their data record rows above the first summary row
-                int markerAt = html.indexOf(SUMMARY_ROW_MARKER, bounds[0]);
-                if (markerAt >= 0 && markerAt < tableEnd) {
+                // Tables with summary rows (Tables 1 and 8) get their data record rows above the first summary row
+                int markerAt = -1;
+                for (String marker : SUMMARY_ROW_MARKERS) {
+                    int at = html.indexOf(marker, bounds[0]);
+                    if (at >= 0 && at < tableEnd && (markerAt < 0 || at < markerAt)) {
+                        markerAt = at;
+                    }
+                }
+                if (markerAt >= 0) {
                     int rowStart = html.lastIndexOf("<tr", markerAt);
                     if (rowStart > bounds[0]) {
                         insertAt = rowStart;
